@@ -1,0 +1,261 @@
+import { it, expect, vi } from 'vitest'
+import { once } from 'node:events'
+import { readFile, readdir } from 'node:fs/promises'
+import { createApp } from '../server/app.js'
+import { defaults, openStore } from '../server/config/store.js'
+import { TaskManager } from '../server/services/tasks/manager.js'
+import { mask, merge, MASK } from '../server/utils/security.js'
+import { directory, mock, task } from './mock.js'
+import type { TaskRecord } from '../shared/types.js'
+
+it('原子写队列在并发更新、失败恢复和重启后保持一致', async () => {
+  const dir = await directory()
+  const store = await openStore(dir, '')
+  await Promise.all(
+    Array.from({ length: 36 }, (_, i) => store.history.update((prev) => [...prev, String(i)]))
+  )
+  await expect(
+    store.history.update(() => {
+      throw Error('bad')
+    })
+  ).rejects.toThrow('bad')
+  await store.history.update((prev) => [...prev, 'end'])
+  const next = await openStore(dir, '')
+  expect(next.history.value).toHaveLength(37)
+  expect(next.history.value.at(-1)).toBe('end')
+  expect((await readdir(dir)).sort()).toEqual(['history.json', 'settings.json', 'tasks.json'])
+})
+it('鉴权、脱敏回填、搜索、建任务、失败重试、联动、清理和修改密码', async () => {
+  let failed = true
+  const { base, calls } = await mock(({ url }) => {
+    switch (url.pathname) {
+      case '/lookup':
+        return [{ title: task.title, url: task.url }]
+      case '/api/fs/add_offline_download':
+        return { code: 200, data: { tasks: [{ id: 'offline' }] } }
+      case '/api/task/offline_download/info':
+        return { code: 200, data: { state: failed ? 7 : 2, progress: 100 } }
+      case '/api/fs/list':
+        return { code: 200, data: { content: [] } }
+      case '/Library/Refresh':
+        return ''
+    }
+  })
+  const dir = await directory()
+  const service = await createApp({ dir, password: 'initial-Password', interval: 20 })
+  const server = service.app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const addr = server.address()
+  if (!addr || typeof addr === 'string') throw Error()
+  const port = addr.port
+  let cookie = ''
+  let token = ''
+  async function call(path: string, method = 'GET', body?: unknown, status = 200) {
+    const res = await fetch('http://127.0.0.1:' + port + '/api/' + path, {
+      method,
+      body: method === 'GET' ? undefined : JSON.stringify(body),
+      headers: {
+        'content-type': 'application/json',
+        cookie,
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      },
+    })
+    if (res.headers.has('set-cookie')) cookie = res.headers.get('set-cookie')!.split(';')[0]
+    const data = await res.json()
+    expect(res.status, JSON.stringify(data)).toBe(status)
+    return data
+  }
+  try {
+    expect((await call('health')).status).toBe('ok')
+    await call('settings', 'GET', {}, 401)
+    await call('login', 'POST', { password: 'wrong' }, 401)
+    const auth = await call('login', 'POST', { password: 'initial-Password' })
+    expect(cookie).toContain('panflow=')
+    expect((await call('settings')).password).toBe(MASK)
+    cookie = ''
+    token = auth.token + 'edited'
+    await call('settings', 'GET', {}, 401)
+    token = auth.token
+    const data = await call('settings', 'PUT', {
+      openlist: { url: base, token: 'private-token', password: 'private-open' },
+      jellyfin: { url: base, apiKey: 'private-jelly' },
+      quark: { cookie: 'private-quark' },
+      aliyun: { refreshToken: 'private-ali' },
+      pikpak: { token: 'private-pik' },
+      aria2: { secret: 'private-aria' },
+      qbittorrent: { password: 'private-qb' },
+      search: {
+        proxy: 'http://user:private-proxy@localhost:7890',
+        sources: [
+          {
+            name: 'Custom',
+            provider: 'custom',
+            enabled: true,
+            id: 'custom',
+            url: base + '/lookup?key=private-key&q={{query}}',
+            apiKey: 'private-api',
+            headers: { 'X-Auth': 'private-header' },
+          },
+        ],
+      },
+    })
+    expect(JSON.stringify(data)).not.toMatch(/private-|initial-Password/)
+    expect(data.search.sources[0].url).toBe(base + '/lookup?key=' + MASK + '&q={{query}}')
+    expect(JSON.stringify(await call('settings'))).not.toContain('private-')
+    data.search.proxy = ''
+    data.search.sources[0].url += '&page=1'
+    await call('settings', 'PUT', data)
+    expect(service.store.settings.value.quark.cookie).toBe('private-quark')
+    await call('settings', 'PUT', { openlist: { url: 'file:///tmp' } }, 400)
+    for (const search of [null, false, 'bad', [], 123]) await call('settings', 'PUT', { search }, 400)
+    await call('parse', 'POST', { text: 'not a link' }, 400)
+    expect((await call('parse', 'POST', { text: 'https://pan.baidu.com/s/abc 提取码 3210' })).code).toBe(
+      '3210'
+    )
+    const search = await call('search', 'POST', { query: 'demo' })
+    expect(search.results[0].url).toBe(task.url)
+    expect(calls[0].headers['x-auth']).toBe('private-header')
+    expect(calls[0].url.searchParams.get('key')).toBe('private-key')
+    expect(calls[0].url.searchParams.get('page')).toBe('1')
+    expect(await call('history')).toEqual(['demo'])
+    expect(await call('history', 'DELETE')).toEqual([])
+    await call('tasks', 'POST', { ...task, url: 'https://pan.baidu.com/s/abc' }, 400)
+    expect(service.manager.polling).toBe(false)
+    const created = await call('tasks', 'POST', task, 201)
+    const waitStatus = async (status: string) =>
+      vi.waitFor(
+        async () => {
+          expect((await call('tasks'))[0].status).toBe(status)
+          expect(service.manager.polling).toBe(false)
+        },
+        { interval: 15, timeout: 2500 }
+      )
+    await waitStatus('failed')
+    expect(calls.some((c) => c.url.pathname === '/Library/Refresh')).toBe(false)
+    failed = false
+    await call('tasks/' + created.id + '/retry', 'POST')
+    await waitStatus('completed')
+    const [done] = await call('tasks')
+    expect(done.effects).toEqual({ openlist: 'ok', jellyfin: 'ok' })
+    expect(calls.at(-2)?.body).toMatchObject({ path: task.target, refresh: true })
+    expect(calls.at(-2)?.headers.authorization).toBe('private-token')
+    expect(calls.at(-1)?.headers['x-emby-token']).toBe('private-jelly')
+    await call('tasks/completed', 'DELETE')
+    expect(await call('tasks')).toEqual([])
+    expect(await call('tasks/' + created.id, 'DELETE')).toEqual({ ok: true })
+    await call('settings', 'PUT', { password: 'new-password' })
+    cookie = ''
+    await call('settings', 'GET', {}, 401)
+    expect(await readFile(dir + '/settings.json', 'utf8')).not.toContain('new-password')
+    await call('login', 'POST', { password: 'new-password' })
+    token = ''
+    await call('settings')
+    expect(await call('logout', 'POST')).toEqual({ ok: true })
+    await call('settings', 'GET', {}, 401)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+    await once(server, 'close')
+    await service.close()
+  }
+})
+it('重启只跟踪已有远端任务，刷新失败时仍记录扫描结果，空闲后停止', async () => {
+  const { base, calls } = await mock(({ url }) => {
+    if (url.pathname === '/api/task/offline_download/info') return { code: 200, data: { state: 2 } }
+    if (url.pathname === '/Library/Refresh') return ''
+    return { code: 403 }
+  })
+  const dir = await directory()
+  const store = await openStore(dir, '')
+  await store.settings.update((old) =>
+    merge(old, { openlist: { url: base, token: 'token' }, jellyfin: { url: base, apiKey: 'key' } })
+  )
+  const record: TaskRecord = {
+    ...task,
+    status: 'running',
+    id: 'task',
+    remoteId: 'remote',
+    createdAt: Date.now(),
+    progress: 45,
+    effects: {},
+  }
+  await store.tasks.update(() => [record])
+  const next = await openStore(dir, '')
+  const manager = new TaskManager(next, 10)
+  try {
+    await vi.waitFor(() => expect(manager.polling).toBe(false))
+    expect(next.tasks.value[0].effects.openlist).toContain('OpenList')
+    expect(next.tasks.value[0].effects.jellyfin).toBe('ok')
+    expect(calls.some((c) => c.url.pathname.includes('add_offline_download'))).toBe(false)
+    await manager.remove('task')
+    expect(next.tasks.value).toEqual([])
+    const cleared = merge(next.settings.value, { openlist: { token: '' } })
+    expect(mask(cleared).openlist.token).toBe('')
+  } finally {
+    await manager.close()
+  }
+})
+
+it('启动和任务结束时保留所有活跃任务与最新 300 条历史，重试重新归一化参数', async () => {
+  const dir = await directory()
+  const store = await openStore(dir, '')
+  await store.settings.update((old) => merge(old, {
+    openlist: { url: 'http://localhost', token: 'token', path: '/New' },
+  }))
+  const record = (i: number, status: TaskRecord['status']): TaskRecord => ({
+    ...task, id: String(i), createdAt: i, status, progress: 0, effects: {}, refresh: false, scan: false,
+  })
+  const history = Array.from({ length: 302 }, (_, i) => record(i, i % 2 ? 'failed' : 'completed'))
+  await store.tasks.update(() => [
+    ...history,
+    { ...record(302, 'failed'), url: '备注 ' + task.url, title: '', target: '' },
+    record(303, 'queued'),
+    { ...record(304, 'running'), remoteId: 'remote' },
+  ])
+  const manager = new TaskManager(store)
+  await manager.close()
+  await store.flush()
+  expect(store.tasks.value).toHaveLength(302)
+  expect(store.tasks.value[0].id).toBe('3')
+  expect(store.tasks.value.slice(-2).map((t) => t.status)).toEqual(['queued', 'running'])
+  await manager.retry('302')
+  expect(store.tasks.value.find((t) => t.id === '302')).toMatchObject({
+    target: '/New', title: '备注', url: task.url, status: 'queued',
+  })
+  const resumed = new TaskManager(store)
+  vi.spyOn(resumed.services.openlist, 'start').mockResolvedValue({ done: true, progress: 100 })
+  vi.spyOn(resumed.services.openlist, 'check').mockResolvedValue({ done: true, progress: 100 })
+  try {
+    await vi.waitFor(() => expect(resumed.polling).toBe(false))
+    const saved = (await openStore(dir, '')).tasks.value
+    expect(saved).toHaveLength(300)
+    expect(saved[0].id).toBe('5')
+    expect(saved.slice(-3).map((t) => t.status)).toEqual(['completed', 'completed', 'completed'])
+  } finally {
+    await resumed.close()
+  }
+})
+
+it('搜索模板保留普通参数、片段和编码，按来源和同名参数次序还原掩码', () => {
+  const template = 'https://example.com/search?q={{query}}&keyword=any%20text#page'
+  const source = { id: 'demo', provider: 'custom', name: 'demo', enabled: true }
+  const settings = (url: string) => merge(defaults(), { search: { sources: [{ ...source, url }] } })
+  expect(mask(settings(template)).search.sources[0].url).toBe(template)
+  const fields = ['apikey', 'API_key', 'key', 'token', 'secret', 'pass', 'password', 'pwd', 'auth',
+    'access_token', '%74oken']
+  const params = fields.map((key, i) => key + '=secret%2B' + i).join('&')
+  const url = 'https://alice:p%40ss@example.com/search?q={{query}}&' + params + '#page'
+  const old = settings(url)
+  const draft = mask(old)
+  const item = draft.search.sources[0]
+  expect(item.url).toBe('https://' + MASK + '@example.com/search?q={{query}}&' +
+    fields.map((key) => key + '=' + MASK).join('&') + '#page')
+  expect(merge(old, draft).search.sources[0].url).toBe(url)
+  item.url = item.url.replace('search?q=', 'find?kw=').replace('token=' + MASK, 'token=changed')
+  expect(merge(old, draft).search.sources[0].url)
+    .toBe(url.replace('search?q=', 'find?kw=').replace('token=secret%2B3', 'token=changed'))
+  item.url = item.url.replace('example.com', 'other.example')
+  expect(() => merge(old, draft)).toThrow('重新填写凭据')
+  expect(() => merge(old, { openlist: { url: 'https://alice:password@example.com' } })).toThrow('凭据')
+  expect(() => merge(old, { quark: new Date() })).toThrow('无效的配置项')
+})

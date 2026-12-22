@@ -1,0 +1,25 @@
+services:
+  panflow:
+    build: .
+    image: panflow:local
+    restart: unless-stopped
+    mem_limit: 256m
+    stop_grace_period: 35s
+    ports:
+      - "${PANFLOW_PORT:-3690}:3690"
+    environment:
+      TZ: Asia/Shanghai
+      DATA_DIR: /app/data
+      NODE_OPTIONS: --max-old-space-size=144
+      PANEL_PASSWORD: "${PANEL_PASSWORD:-}"
+      SECURE_COOKIE: "${SECURE_COOKIE:-false}"
+    volumes:
+      # 使用专用数据目录，容器以 root 启动时会递归调整其属主为 node。
+      - ./data:/app/data
+    # 若 OpenList 和 Jellyfin 已在同一 Docker 网络，取消下面各行注释并修改网络名称。
+    # networks:
+    #   - media
+# networks:
+#   media:
+#     external: true
+#     name: media_default

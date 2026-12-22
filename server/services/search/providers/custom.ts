@@ -1,0 +1,70 @@
+import { request, Problem } from '../../../utils/http.js'
+import { extract, feed, rows, type Provider } from './common.js'
+
+export const custom: Provider = async ({ source, query, options }) => {
+  const url = source.url.replaceAll('{{query}}', encodeURIComponent(query))
+  if (source.apiKey) options.headers = { ...options.headers, Authorization: 'Bearer ' + source.apiKey }
+  const response = await request(url, options)
+  let entries: any[]
+  if (source.mode === 'html') {
+    entries = [response.text]
+  } else if (source.mode === 'rss') {
+    entries = (await feed(response.text)).map((item) => ({
+      ...item,
+      url: [
+        item.link,
+        item.guid,
+        item.description,
+        item['content:encoded'],
+        item.content,
+        item.enclosure?.['@_url'],
+      ].filter(Boolean).join(' '),
+    }))
+  } else {
+    let data = response.json()
+    for (const key of (source.path || '')
+      .replace(/^\$\.?/, '')
+      .replace(/\[(\d+)\]/g, '.$1')
+      .split('.')
+      .filter(Boolean)) {
+      if (typeof data !== 'object' || data === null || !Object.hasOwn(data, key))
+        throw new Problem('找不到 JSON 路径')
+      data = data[key]
+    }
+    entries = rows(data)
+  }
+  if (source.pattern) {
+    const { RE2JS } = await import('re2js')
+    let regex
+    try {
+      regex = RE2JS.compile(source.pattern, RE2JS.CASE_INSENSITIVE)
+    } catch {
+      throw new Problem('无效的 RE2 正则')
+    }
+    const matches: string[] = []
+    for (const item of entries.slice(0, 150)) {
+      const matcher = regex.matcher(typeof item === 'string' ? item : JSON.stringify(item))
+      while (matches.length < 100 && matcher.find()) matches.push(matcher.group()!)
+    }
+    entries = matches
+  }
+  const records = []
+  for (const row of entries.slice(0, 150)) {
+    const content =
+      typeof row === 'string'
+        ? row
+            .replace(
+              /<a\b[^>]{0,500}?href\s*=\s*["']([^"']+)["'][^>]{0,500}>([\s\S]{0,1024}?)<\/a>/gi,
+              (_, href, label) => {
+                const title = label.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()
+                return '\n' + title + ' ' + href + ' '
+              }
+            )
+            .replace(/<[^>]{0,500}>/g, (tag) => (tag.includes('href=') ? tag : ' '))
+            .replaceAll('&nbsp;', ' ')
+        : row
+    records.push(...extract(content, source.name))
+    if (records.length >= 100) break
+  }
+  return records
+}
