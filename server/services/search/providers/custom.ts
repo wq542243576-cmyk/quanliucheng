@@ -1,6 +1,23 @@
 import { request, Problem } from '../../../utils/http.js'
 import { extract, feed, rows, type Provider } from './common.js'
 
+function rssText(html: string) {
+  return html
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replace(/&(?:apos|#39);/gi, "'")
+    .replace(/&(?:nbsp|#160|#xa0);/gi, ' ')
+    // ACG.RIP may truncate the anchor text and closing tag after a complete href.
+    .replace(/<a\b([^<>]*)>([^<]*)/gi, (_, attrs, label) => {
+      const href = attrs.match(/\shref\s*=\s*["']?([^\s"'<>]+)/i)?.[1]
+      if (!href) return ' ' + label
+      const text = label.replace(/^\s*(?:https?:\/\/|magnet:\?)[^\s，。；、\u4e00-\u9fff]*/i, '')
+      return ' ' + href + ' ' + text
+    })
+    .replace(/<[^<>]*>/g, ' ')
+}
+
 export const custom: Provider = async ({ source, query, options }) => {
   const url = source.url.replaceAll('{{query}}', encodeURIComponent(query))
   if (source.apiKey) options.headers = { ...options.headers, Authorization: 'Bearer ' + source.apiKey }
@@ -14,9 +31,9 @@ export const custom: Provider = async ({ source, query, options }) => {
       url: [
         item.link,
         item.guid,
-        item.description,
-        item['content:encoded'],
-        item.content,
+        rssText(item.description),
+        rssText(item['content:encoded']),
+        rssText(item.content),
         item.enclosure?.['@_url'],
       ].filter(Boolean).join(' '),
     }))

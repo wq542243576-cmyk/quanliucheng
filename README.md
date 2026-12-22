@@ -27,12 +27,24 @@ Compose 可自动创建 `./data`。请单独挂载应用数据目录。容器以
 | --- | --- | --- |
 | `PANFLOW_PORT` | `3690` | Compose 宿主机端口 |
 | `PANEL_PASSWORD` | 空 | 仅首次创建设置文件时设置面板密码。空值允许免登录 |
+| `PANSOU_URL` | `https://so.252035.xyz/api/search` | 仅首次创建设置文件时指定 PanSou 地址 |
+| `PANSOU_IMAGE` | `ghcr.nju.edu.cn/fish2018/pansou:latest` | 可选的私有 PanSou 服务镜像 |
 | `SECURE_COOKIE` | `false` | 为登录 Cookie 增加 Secure 属性 |
 | `DATA_DIR` | `./data` | 数据目录，Compose 内固定为 `/app/data` |
 | `HOST`、`PORT` | `0.0.0.0`、`3690` | Node 服务监听地址和端口 |
 | `TZ` | Compose 使用 `Asia/Shanghai` | 容器时区 |
 
-Compose 设置 256 MB 内存上限、异常自动重启和 35 秒停止宽限。空闲时任务管理器没有轮询定时器，健康检查每 45 秒访问本地 API。`/api/health` 中的 `rssMB` 按 1024² 字节计算进程驻留内存。不同系统、搜索结果体积、并发量和 V8 回收时机都会影响读数。
+Compose 为 PanFlow 设置 256 MB 内存上限、异常自动重启和 35 秒停止宽限。空闲时任务管理器没有轮询定时器，健康检查每 45 秒访问本地 API。`/api/health` 中的 `rssMB` 按 1024² 字节计算进程驻留内存。不同系统、搜索结果体积、并发量和 V8 回收时机都会影响读数。
+
+### 可选的私有 PanSou
+
+在项目目录执行以下命令即可同时启动 PanFlow 和 [PanSou 后端](https://github.com/fish2018/pansou)。PanSou 的内存上限为 128 MB，仅在 Compose 内网使用 8888 端口。
+
+```sh
+docker compose --profile pansou up -d --build
+```
+
+在 **系统设置 → 搜索源 → PanSou** 将地址改为 `http://pansou:8888/api/search` 并保存。首次部署也可以提前在 `.env` 设置 `PANSOU_URL=http://pansou:8888/api/search`。已有 `data/settings.json` 的部署以面板设置为准。这样搜索不再经过公共 PanSou 站点，可避开该站的限流和 HTTP 400/403，实际结果仍取决于私有服务能访问的上游来源。
 
 ### 接入已有容器网络
 
@@ -81,11 +93,15 @@ Compose 设置 256 MB 内存上限、异常自动重启和 35 秒停止宽限。
 
 ## 搜索来源
 
-在 **系统设置 → 搜索源** 编辑来源，保存后测试连接。测试会向相应来源发送关键词 `test`，成功表示协议交互正常，结果允许为空。来源地址使用最终 HTTP/HTTPS 地址，不跟随重定向。每个来源最多保留 100 条，合并后最多 500 条，单次响应限制 4 MiB。默认超时 8 秒，缓存 300 秒，LRU 上限 100 个查询及约 8 MiB 序列化结果。缓存时间设为 0 可关闭。保存设置会清空缓存。
+新部署默认启用 PanSou、Knaben、ACG.RIP 和 APIBay。已有配置可在 **系统设置 → 搜索源** 点击 **补充推荐搜索源**，添加缺少的 Knaben 和 ACG.RIP，并将低于 15 秒的超时调至 15 秒。已有来源、启用状态和账号凭据保持不变。若有未保存的编辑，补充内容会合并到草稿，点击 **保存设置** 后生效。
 
-- **PanSou** 支持公共或自建服务，填写根地址或完整 `/api/search`。使用 `kw`、`res=merge`，读取 `merged_by_type`，也兼容常见 `data.list`、`results` 数组。自建可参考 [PanSou 项目](https://github.com/fish2018/pansou)。可在 API Key 填写 Bearer 令牌。
+编辑来源后先保存再测试连接。测试会向相应来源发送关键词 `test`，成功表示协议交互正常，结果允许为空。来源地址使用最终 HTTP/HTTPS 地址，不跟随重定向。每个来源最多保留 100 条，合并后最多 500 条，单次响应限制 4 MiB。默认单源超时 15 秒。至少有一个启用的来源且全部请求成功时才缓存，默认保留 300 秒，LRU 上限 100 个查询及约 8 MiB 序列化结果。命中缓存或有来源失败时，可点击 **强制刷新** 重新请求。缓存时间设为 0 可关闭。保存设置会清空缓存。
+
+- **PanSou** 支持公共或自建服务，填写根地址或完整 `/api/search`。使用 `kw`、`res=merge`，读取 `merged_by_type`，也兼容常见 `data.list`、`results` 数组。可在 API Key 填写 Bearer 令牌。收到 HTTP 400、403 或 5xx 时，在单源超时内等待约 300 毫秒重试一次。
+- **Knaben** 使用 `https://api.knaben.org/v1` 搜索磁力链接，支持中文关键词。镜像地址需包含完整接口路径。
+- **ACG.RIP** 使用自定义 RSS 模板 `https://acg.rip/.xml?term={{query}}`，从动漫条目的描述中提取网盘链接和提取码。
 - **Prowlarr / Jackett** 在索引器界面复制 Torznab Feed 地址，如 `http://prowlarr:9696/1/api` 或 `http://jackett:9117/api/v2.0/indexers/all/results/torznab/api`，将 API Key 填在独立字段并启用来源。仅有种子下载地址且缺少磁力链接和 infohash 的条目会被跳过。
-- **APIBay、Nyaa、YTS** 填站点根地址，可使用自己信任的镜像。公共源的可用性与网络有关。搜索代理仅用于搜索，可填写 `http://proxy:7890` 或 HTTPS 代理。连接 NAS 和网盘的客户端不走搜索代理。
+- **APIBay、Nyaa、YTS** 填站点根地址，可使用自己信任的镜像。APIBay 跳过不含 ASCII 字母或数字的查询，避免返回无关热门榜单。Nyaa 和 YTS 默认停用，可在网络可达或配置代理后开启。搜索代理仅用于搜索，可填写 `http://proxy:7890` 或 HTTPS 代理。连接 NAS 和网盘的客户端不走搜索代理。
 - **自定义** 选择 JSON、HTML 或 RSS，URL 支持 `{{query}}`。请求头填写 JSON 对象。JSON 路径支持点分隔和数组下标，如 `data.groups[0].items`。可选 RE2 正则对每个条目或 HTML 取完整匹配，再自动抽取链接和提取码。正则不使用 `/…/g` 外壳。
 
 例如内部搜索服务的 URL 模板为 `http://indexer:9000/search?q={{query}}`，JSON 路径为 `data.items`，以下响应可解析为一条结果。

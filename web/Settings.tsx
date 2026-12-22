@@ -13,7 +13,10 @@ import {
   Star,
 } from 'lucide-react'
 import {
+  defaultSearchTimeoutMs,
+  knabenUrl,
   providers,
+  recommendedSources,
   type Integration,
   type AppSettings,
   type Health,
@@ -83,6 +86,7 @@ const groups: [Integration, string][][] = [
 ]
 const hints = {
   pansou: 'https://example.com/api/search',
+  knaben: knabenUrl,
   torznab: 'http://prowlarr:9696/1/api',
   apibay: 'https://apibay.org',
   nyaa: 'https://nyaa.si',
@@ -280,6 +284,33 @@ export function Settings({
     setDraft({ ...draft, [name]: { ...draft[name], ...patch } })
   const favorites = (items: string[]) => update('openlist', { favorites: items })
   const sources = (items: SearchSourceConfig[]) => update('search', { sources: items })
+  async function supplementSources() {
+    const missing = recommendedSources().filter(
+      (item) =>
+        !search.sources.some(
+          (s) => s.id === item.id || s.url === item.url || (item.provider === 'knaben' && s.provider === 'knaben')
+        )
+    )
+    const timeoutMs = Math.max(Number(search.timeoutMs), defaultSearchTimeoutMs)
+    if (!missing.length && timeoutMs === Number(search.timeoutMs)) return notify('推荐搜索源已齐全')
+    if (search.sources.length + missing.length > 24) return notify('补充后将超过 24 个搜索源上限', true)
+    const patch = { sources: [...search.sources, ...missing], timeoutMs }
+    if (draft !== data) {
+      update('search', patch)
+      return notify('已补充到当前草稿，请保存设置后生效')
+    }
+    setBusy(true)
+    try {
+      const saved = await api<AppSettings>('settings', 'PUT', { search: patch })
+      setData(saved)
+      setDraft(saved)
+      notify('推荐搜索源和超时设置已更新')
+    } catch (e) {
+      notify((e as Error).message, true)
+    } finally {
+      setBusy(false)
+    }
+  }
   function timing(key: Timing) {
     const { label, min, max } = limits[key]
     const value = Number(search[key])
@@ -445,8 +476,16 @@ export function Settings({
               ))}
             </div>
           </section>
-          <div className="between">
+          <div className="between wrap">
             <h2>搜索源管理</h2>
+            <button
+              disabled={busy}
+              title="补充 Knaben 和 ACG.RIP，单源超时不足 15 秒时调至 15 秒"
+              onClick={supplementSources}
+            >
+              <Plus />
+              补充推荐搜索源
+            </button>
             <button
               onClick={() =>
                 sources([

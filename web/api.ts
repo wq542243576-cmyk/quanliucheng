@@ -1,3 +1,5 @@
+import type { SearchKind, SearchResponse, Sort } from '../shared/types.js'
+
 export async function api<T>(path: string, method = 'GET', payload: unknown = {}): Promise<T> {
   const res = await fetch('/api/' + path, {
     method,
@@ -8,6 +10,15 @@ export async function api<T>(path: string, method = 'GET', payload: unknown = {}
   const data = await res.json()
   if (!res.ok) throw new Error(data.error || '请求失败')
   return data
+}
+export function searchResources(options: {
+  query: string
+  type: SearchKind
+  platform?: string
+  sort: Sort
+  refresh?: boolean
+}) {
+  return api<SearchResponse>('search', 'POST', options)
 }
 export function bytes(n?: number) {
   if (!n || n < 0) return ''

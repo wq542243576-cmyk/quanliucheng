@@ -51,7 +51,7 @@ export interface SearchResponse {
   sources: SourceTelemetry[]
   cached: boolean
 }
-export const providers = ['pansou', 'torznab', 'apibay', 'nyaa', 'yts', 'custom'] as const
+export const providers = ['pansou', 'knaben', 'torznab', 'apibay', 'nyaa', 'yts', 'custom'] as const
 export interface SearchSourceConfig {
   id: string
   name: string
@@ -63,6 +63,21 @@ export interface SearchSourceConfig {
   mode?: 'json' | 'html' | 'rss'
   path?: string
   pattern?: string
+}
+export const defaultSearchTimeoutMs = 15000
+export const knabenUrl = 'https://api.knaben.org/v1'
+export function recommendedSources(): SearchSourceConfig[] {
+  return [
+    { id: 'knaben', name: 'Knaben', provider: 'knaben', enabled: true, url: knabenUrl },
+    {
+      id: 'acgrip',
+      name: 'ACG.RIP',
+      provider: 'custom',
+      mode: 'rss',
+      enabled: true,
+      url: 'https://acg.rip/.xml?term={{query}}',
+    },
+  ]
 }
 interface Account {
   url: string

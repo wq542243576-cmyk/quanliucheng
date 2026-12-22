@@ -20,6 +20,140 @@ const source = (
 })
 const config = (sources: SearchSourceConfig[]) => ({ ...defaults().search, sources })
 
+it('首次配置启用四个推荐来源，支持 PANSOU_URL', () => {
+  vi.stubEnv('PANSOU_URL', 'http://pansou:8888/api/search')
+  try {
+    const { sources, timeoutMs } = defaults().search
+    expect(timeoutMs).toBe(15000)
+    expect(sources.filter((s) => s.enabled).map((s) => s.name)).toEqual([
+      'PanSou', 'Knaben', 'ACG.RIP', 'APIBay',
+    ])
+    expect(sources[0].url).toBe('http://pansou:8888/api/search')
+    expect(sources.find((s) => s.provider === 'knaben')?.url).toBe('https://api.knaben.org/v1')
+    expect(sources.find((s) => s.name === 'ACG.RIP')).toMatchObject({
+      provider: 'custom', mode: 'rss', url: 'https://acg.rip/.xml?term={{query}}',
+    })
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
+
+it('APIBay 纯中文不发请求，过滤热门榜，单字符只匹配完整词', async () => {
+  const { base, calls } = await mock(() =>
+    ['You.Can.See.Everything', 'The Odyssey', 'Sword.of.Coming', 'X-Men', 'Extra'].map((name, i) => ({
+      name, info_hash: String(i + 1).repeat(40),
+    }))
+  )
+  const agg = new Aggregator()
+  const cfg = config([source('bay', base, 'apibay')])
+  expect((await agg.search('剑来', cfg)).results).toEqual([])
+  expect((await agg.search('《飞驰人生》', cfg)).results).toEqual([])
+  expect(calls).toHaveLength(0)
+  const mixed = await agg.search('剑来 SWORD missing X', cfg)
+  expect(mixed.results.map((r) => r.title)).toEqual(['Sword.of.Coming'])
+  expect((await agg.search('x', cfg)).results.map((r) => r.title)).toEqual(['X-Men'])
+  expect(calls).toHaveLength(2)
+})
+
+it('Knaben POST 中文查询，优先使用磁力链接并支持哈希和实时做种数', async () => {
+  const { base, calls } = await mock(() => ({
+    hits: [
+      { title: '剑来 4K', magnetUrl: magnet, bytes: 4096, seeders: 0, liveSeeders: 9, date: '2026-01-01' },
+      { title: '剑来 1080p', hash: 'b'.repeat(40), liveSeeders: 8 },
+      { title: '剑来', hash: 'invalid' },
+    ],
+  }))
+  const result = await new Aggregator().search('剑来', config([source('knaben', base + '/v1', 'knaben')]))
+  expect(calls[0]).toMatchObject({
+    method: 'POST', body: { query: '剑来', size: 50, order_by: 'seeders' },
+  })
+  expect(calls[0].url.pathname).toBe('/v1')
+  expect(calls[0].headers['user-agent']).toContain('Mozilla')
+  expect(result.results).toMatchObject([
+    { title: '剑来 4K', url: magnet, infoHash: hash, size: 4096, seeders: 0, time: Date.parse('2026-01-01') },
+    { title: '剑来 1080p', infoHash: 'b'.repeat(40), seeders: 8 },
+  ])
+})
+
+it('ACG.RIP RSS 从 HTML 描述中提取完整链接及提取码，忽略截断的锚文本', async () => {
+  const { base, calls } = await mock(() => rss(
+    '<title>剑来 第2季</title><link>https://acg.rip/t/123</link><description>' +
+    '&lt;a href="' + quark + '"&gt;夸克&lt;/a&gt;&amp;nbsp;提取码：&lt;b&gt;q123&lt;/b&gt;&lt;br&gt;' +
+    '&lt;a href="https://pan.baidu.com/s/1test?pwd=b234"&gt;https://pan.baidu.com/s/1t...' +
+    '</description>'
+  ))
+  const acg = defaults().search.sources.find((s) => s.name === 'ACG.RIP')!
+  const result = await new Aggregator().search('剑来', config([{
+    ...acg, url: acg.url.replace('https://acg.rip', base),
+  }]))
+  expect(calls[0].url.searchParams.get('term')).toBe('剑来')
+  expect(result.results).toMatchObject([
+    { title: '剑来 第2季', url: quark, code: 'q123' },
+    { title: '剑来 第2季', url: 'https://pan.baidu.com/s/1test?pwd=b234', code: 'b234' },
+  ])
+})
+
+it('PanSou 遇瞬时 400 重试一次，两次都携带浏览器请求头和鉴权', async () => {
+  let first = true
+  const { base, calls } = await mock((_, res) => {
+    if (first) {
+      first = false
+      res.statusCode = 400
+      return 'Bad Request'
+    }
+    return { data: { merged_by_type: { quark: [{ url: quark, note: '飞驰人生' }] } } }
+  })
+  const cfg = config([{ ...source('pan', base, 'pansou'), apiKey: 'test-token' }])
+  const result = await new Aggregator().search('飞驰人生', cfg)
+  expect(calls).toHaveLength(2)
+  for (const { headers } of calls) {
+    expect(headers['user-agent']).toContain('Mozilla')
+    expect(headers.accept).toBe('application/json')
+    expect(headers.authorization).toBe('Bearer test-token')
+  }
+  expect(result.results).toMatchObject([{ url: quark, title: '飞驰人生' }])
+})
+
+it('PanSou 超时中断退避，持续 5xx 仅重试一次', async () => {
+  const { base, calls } = await mock(({ url }, res) => {
+    res.statusCode = url.searchParams.get('kw') === 'slow' ? 403 : 503
+    return 'busy'
+  })
+  const agg = new Aggregator()
+  const cfg = config([source('pan', base, 'pansou')])
+  const slow = await agg.search('slow', { ...cfg, timeoutMs: 150 })
+  expect(slow.sources[0]).toMatchObject({ status: 'timeout', error: '请求超时' })
+  expect(calls).toHaveLength(1)
+  const failed = await agg.search('busy', cfg)
+  expect(failed.sources[0].error).toContain('503')
+  expect(calls).toHaveLength(3)
+})
+
+it('部分来源失败或没有启用来源时不缓存，恢复后可缓存和强制刷新', async () => {
+  let fail = true
+  const { base, calls } = await mock(({ url }, res) => {
+    if (url.pathname === '/drive' && fail) res.statusCode = 503
+    return [{ url: url.pathname === '/drive' ? quark : magnet }]
+  })
+  const agg = new Aggregator()
+  const cfg = config([source('drive', base + '/drive'), source('magnet', base + '/magnet')])
+  await agg.search('empty', config([]))
+  expect((await agg.search('empty', config([]))).cached).toBe(false)
+  expect((await agg.search('q', cfg)).results).toHaveLength(1)
+  fail = false
+  const recovered = await agg.search('q', cfg)
+  expect(recovered.cached).toBe(false)
+  expect(recovered.results).toHaveLength(2)
+  expect((await agg.search('q', cfg)).cached).toBe(true)
+  expect(calls).toHaveLength(4)
+  fail = true
+  const refreshed = await agg.search('q', cfg, { refresh: true })
+  expect(refreshed.cached).toBe(false)
+  expect(refreshed.results).toHaveLength(1)
+  expect((await agg.search('q', cfg)).cached).toBe(false)
+  expect(calls).toHaveLength(8)
+})
+
 it('六种适配器及自定义三种格式，合并重复链接和元数据', async () => {
   const { base, calls } = await mock(({ url }) => {
     switch (url.pathname) {

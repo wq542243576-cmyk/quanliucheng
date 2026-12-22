@@ -38,6 +38,7 @@ const search = v.object({
   type: v.optional(v.picklist(['all', 'drive', 'magnet'])),
   platform: v.optional(v.picklist(Object.keys(platforms) as Platform[])),
   sort: v.optional(v.picklist(['relevance', 'size', 'seeders', 'time'])),
+  refresh: v.optional(v.boolean()),
 })
 
 export async function createApp(options: { dir?: string; interval?: number; password?: string } = {}) {

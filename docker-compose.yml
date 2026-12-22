@@ -13,12 +13,24 @@ services:
       NODE_OPTIONS: --max-old-space-size=144
       PANEL_PASSWORD: "${PANEL_PASSWORD:-}"
       SECURE_COOKIE: "${SECURE_COOKIE:-false}"
+      PANSOU_URL: "${PANSOU_URL:-}"
     volumes:
       # 使用专用数据目录，容器以 root 启动时会递归调整其属主为 node。
       - ./data:/app/data
     # 若 OpenList 和 Jellyfin 已在同一 Docker 网络，取消下面各行注释并修改网络名称。
     # networks:
+    #   - default
     #   - media
+  pansou:
+    profiles: ["pansou"]
+    image: ${PANSOU_IMAGE:-ghcr.nju.edu.cn/fish2018/pansou:latest}
+    restart: unless-stopped
+    mem_limit: 128m
+    expose:
+      - "8888"
+    environment:
+      PORT: "8888"
+      ENABLED_PLUGINS: "labi,zhizhen,shandian,duoduo,muou"
 # networks:
 #   media:
 #     external: true

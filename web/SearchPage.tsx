@@ -13,6 +13,7 @@ import {
   FolderSearch,
   ArrowUpDown,
   Settings2,
+  RefreshCw,
   Link2,
   Users,
   CalendarDays,
@@ -26,7 +27,7 @@ import {
   type SearchKind,
   type Sort,
 } from '../shared/types.js'
-import { api, copy, bytes, type Notify } from './api.js'
+import { api, copy, bytes, searchResources, type Notify } from './api.js'
 import { ActionModal } from './ActionModal.js'
 
 const kinds = { all: '全部', drive: '网盘', magnet: '磁力' }
@@ -62,7 +63,7 @@ export function SearchPage({
     setResponse(undefined)
     setKeyword('')
   }, [settings])
-  async function search(q: string, kind = type, drive = platform, order = sort) {
+  async function search(q: string, kind = type, drive = platform, order = sort, forceRefresh = false) {
     const text = q.trim()
     if (!text || busy) return
     setQuery(text)
@@ -77,11 +78,12 @@ export function SearchPage({
       setLimit(30)
       setHistory([text, ...history.filter((h) => h !== text)].slice(0, 20))
       setResponse(
-        await api<SearchResponse>('search', 'POST', {
+        await searchResources({
           query: text,
           type: kind,
           platform: drive || undefined,
           sort: order,
+          refresh: forceRefresh,
         })
       )
     } catch (e) {
@@ -92,7 +94,7 @@ export function SearchPage({
     }
   }
   const results = response?.results
-  const failed = response?.sources.filter((s) => s.error) || []
+  const failed = response?.sources.filter((s) => s.status !== 'ok') || []
   return (
     <div className="stack">
       <section className="hero card">
@@ -253,6 +255,12 @@ export function SearchPage({
         })}
         {!sources.length && <button onClick={() => go(2)}>添加搜索源</button>}
         {response?.cached && !busy && <small>来自缓存</small>}
+        {!busy && (response?.cached || failed.length > 0) && (
+          <button onClick={() => search(keyword, type, platform, sort, true)}>
+            <RefreshCw />
+            强制刷新
+          </button>
+        )}
         <button className="icon" title="管理搜索源" aria-label="管理搜索源" onClick={() => go(2)}>
           <Settings2 />
         </button>

@@ -1,6 +1,11 @@
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AppSettings, TaskRecord } from '../../shared/types.js'
+import {
+  defaultSearchTimeoutMs,
+  recommendedSources,
+  type AppSettings,
+  type TaskRecord,
+} from '../../shared/types.js'
 import { hash, validate } from '../utils/security.js'
 
 export function defaults(): AppSettings {
@@ -25,18 +30,19 @@ export function defaults(): AppSettings {
     search: {
       proxy: '',
       cacheSeconds: 300,
-      timeoutMs: 8000,
+      timeoutMs: defaultSearchTimeoutMs,
       sources: [
         {
           id: 'pansou',
           name: 'PanSou',
           provider: 'pansou',
           enabled: true,
-          url: 'https://so.252035.xyz/api/search',
+          url: process.env.PANSOU_URL?.trim() || 'https://so.252035.xyz/api/search',
         },
+        ...recommendedSources(),
         { id: 'apibay', name: 'APIBay', provider: 'apibay', enabled: true, url: 'https://apibay.org' },
-        { id: 'nyaa', name: 'Nyaa', provider: 'nyaa', enabled: true, url: 'https://nyaa.si' },
-        { id: 'yts', name: 'YTS', provider: 'yts', enabled: true, url: 'https://yts.mx' },
+        { id: 'nyaa', name: 'Nyaa', provider: 'nyaa', enabled: false, url: 'https://nyaa.si' },
+        { id: 'yts', name: 'YTS', provider: 'yts', enabled: false, url: 'https://yts.mx' },
         { id: 'torznab', name: 'Torznab', provider: 'torznab', enabled: false, url: '', apiKey: '' },
       ],
     },

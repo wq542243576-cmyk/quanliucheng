@@ -10,14 +10,15 @@ import type {
 } from '../../../shared/types.js'
 import { message, Problem } from '../../utils/http.js'
 import { pansou } from './providers/pansou.js'
+import { knaben } from './providers/knaben.js'
 import { apibay } from './providers/apibay.js'
 import { torznab } from './providers/torznab.js'
 import { nyaa } from './providers/nyaa.js'
 import { yts } from './providers/yts.js'
 import { custom } from './providers/custom.js'
 
-const adapters = { pansou, apibay, torznab, nyaa, yts, custom }
-type Filters = { type?: SearchKind; platform?: Platform; sort?: Sort }
+const adapters = { pansou, knaben, apibay, torznab, nyaa, yts, custom }
+type Filters = { type?: SearchKind; platform?: Platform; sort?: Sort; refresh?: boolean }
 type Config = AppSettings['search']
 
 async function aggregate(query: string, config: Config): Promise<SearchResponse> {
@@ -50,8 +51,8 @@ async function aggregate(query: string, config: Config): Promise<SearchResponse>
       ).slice(0, 100)
       status.count = records.length
     } catch (error) {
-      status.status = controller.signal.aborted || message(error) === '请求超时' ? 'timeout' : 'error'
-      status.error = message(error)
+      status.error = controller.signal.aborted ? '请求超时' : message(error)
+      status.status = status.error === '请求超时' ? 'timeout' : 'error'
     } finally {
       clearTimeout(timer)
       status.duration = Date.now() - start
@@ -107,7 +108,7 @@ export class Aggregator {
     const key = query.trim().toLowerCase()
     const hit = this.cache.get(key)
     let data: SearchResponse
-    if (hit && hit.expires > Date.now()) {
+    if (!filters.refresh && hit && hit.expires > Date.now()) {
       this.cache.delete(key)
       this.cache.set(key, hit)
       data = { ...hit.response, cached: true }
@@ -122,7 +123,8 @@ export class Aggregator {
             if (
               generation === this.generation &&
               config.cacheSeconds &&
-              response.sources.some((s) => s.status === 'ok')
+              response.sources.length > 0 &&
+              response.sources.every((s) => s.status === 'ok')
             ) {
               const bytes = Buffer.byteLength(JSON.stringify(response))
               this.bytes += bytes

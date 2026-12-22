@@ -14,6 +14,16 @@ export interface Context {
   }
 }
 export type Provider = (ctx: Context) => Promise<SearchResult[]>
+export function browserHeaders(custom?: Record<string, string>) {
+  const headers = new Headers(custom)
+  if (!headers.has('user-agent'))
+    headers.set(
+      'user-agent',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    )
+  if (!headers.has('accept')) headers.set('accept', 'application/json')
+  return headers
+}
 export const rows = (value: any) => (Array.isArray(value) ? value : value ? [value] : [])
 export function date(value: unknown) {
   const n = Number(value)
