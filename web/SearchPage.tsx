@@ -17,10 +17,12 @@ import {
   Link2,
   Users,
   CalendarDays,
+  Plus,
   X,
 } from 'lucide-react'
 import {
   platforms,
+  recommendedSearchUpdate,
   type AppSettings,
   type SearchResult,
   type SearchResponse,
@@ -33,11 +35,13 @@ import { ActionModal } from './ActionModal.js'
 const kinds = { all: '全部', drive: '网盘', magnet: '磁力' }
 export function SearchPage({
   settings,
+  setSettings,
   notify,
   refresh,
   go,
 }: {
   settings: AppSettings
+  setSettings: (settings: AppSettings) => void
   notify: Notify
   refresh: () => void
   go: (page: number) => void
@@ -50,10 +54,24 @@ export function SearchPage({
   const [response, setResponse] = useState<SearchResponse>()
   const [keyword, setKeyword] = useState('')
   const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState(false)
   const [error, setError] = useState('')
   const [action, setAction] = useState<SearchResult | null>()
   const [limit, setLimit] = useState(30)
   const sources = settings.search.sources.filter((s) => s.enabled)
+  const upgrade = recommendedSearchUpdate(settings.search)
+  async function addSources() {
+    if (upgrade.error) return notify(upgrade.error, true)
+    setAdding(true)
+    try {
+      setSettings(await api<AppSettings>('settings', 'PUT', { search: upgrade.patch }))
+      notify('推荐源已保存，可以立即重新搜索')
+    } catch (e) {
+      notify((e as Error).message, true)
+    } finally {
+      setAdding(false)
+    }
+  }
   useEffect(() => {
     api<string[]>('history')
       .then(setHistory)
@@ -65,7 +83,7 @@ export function SearchPage({
   }, [settings])
   async function search(q: string, kind = type, drive = platform, order = sort, forceRefresh = false) {
     const text = q.trim()
-    if (!text || busy) return
+    if (!text || busy || adding) return
     setQuery(text)
     setError('')
     setBusy(true)
@@ -139,7 +157,7 @@ export function SearchPage({
                 <X />
               </button>
             )}
-            <button className="primary" disabled={busy || !query.trim()}>
+            <button className="primary" disabled={busy || adding || !query.trim()}>
               {busy ? '搜索中' : '搜索'}
             </button>
           </div>
@@ -265,6 +283,20 @@ export function SearchPage({
           <Settings2 />
         </button>
       </div>
+      {!!upgrade.missing.length && (
+        <div className="sourceUpgrade between wrap">
+          <div>
+            可添加 {upgrade.missing.length} 个磁力和网盘搜索源
+            <small>{upgrade.missing.map((s) => s.name).join('、')}
+              {upgrade.patch.timeoutMs > settings.search.timeoutMs && ' · 单源超时将调至 15 秒'}
+            </small>
+          </div>
+          <button disabled={adding || busy} onClick={addSources}>
+            <Plus />
+            {adding ? '保存中…' : '一键添加并保存'}
+          </button>
+        </div>
+      )}
       {busy ? (
         Array.from({ length: 3 }, (_, i) => <div className="card skeleton" key={i} />)
       ) : (

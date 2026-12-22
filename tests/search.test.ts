@@ -3,7 +3,7 @@ import { Aggregator } from '../server/services/search/aggregator.js'
 import { defaults } from '../server/config/store.js'
 import { request } from '../server/utils/http.js'
 import { mock, hash, magnet } from './mock.js'
-import type { SearchSourceConfig } from '../shared/types.js'
+import { recommendedSearchUpdate, type SearchSourceConfig } from '../shared/types.js'
 
 const rss = (item: string) => '<rss version="2.0"><channel><item>' + item + '</item></channel></rss>'
 const quark = 'https://pan.quark.cn/s/ab12'
@@ -20,21 +20,88 @@ const source = (
 })
 const config = (sources: SearchSourceConfig[]) => ({ ...defaults().search, sources })
 
-it('首次配置启用四个推荐来源，支持 PANSOU_URL', () => {
+it('首次配置启用七个来源，支持 PANSOU_URL', () => {
   vi.stubEnv('PANSOU_URL', 'http://pansou:8888/api/search')
   try {
     const { sources, timeoutMs } = defaults().search
     expect(timeoutMs).toBe(15000)
     expect(sources.filter((s) => s.enabled).map((s) => s.name)).toEqual([
-      'PanSou', 'Knaben', 'ACG.RIP', 'APIBay',
+      'PanSou', 'Bitsearch', 'Knaben', 'ACGNX', 'ACG.RIP', 'Kisssub', 'APIBay',
     ])
     expect(sources[0].url).toBe('http://pansou:8888/api/search')
+    expect(sources.find((s) => s.provider === 'bitsearch')?.url).toBe('https://bitsearch.to')
     expect(sources.find((s) => s.provider === 'knaben')?.url).toBe('https://api.knaben.org/v1')
     expect(sources.find((s) => s.name === 'ACG.RIP')).toMatchObject({
       provider: 'custom', mode: 'rss', url: 'https://acg.rip/.xml?term={{query}}',
     })
   } finally {
     vi.unstubAllEnvs()
+  }
+})
+
+it('推荐源合并保留停用项、镜像、同地址来源及较长超时，重复补充无变化', () => {
+  const sources = [
+    { ...source('mirror', 'https://example.org', 'bitsearch'), enabled: false },
+    { ...source('acgrip', 'https://example.org/rss'), enabled: false },
+    { ...source('own', 'https://www.kisssub.org/rss-{{query}}.xml'), mode: 'rss' as const },
+  ]
+  const { missing, patch } = recommendedSearchUpdate({ sources, timeoutMs: '6000' })
+  expect(missing.map((s) => s.id)).toEqual(['knaben', 'acgnx'])
+  expect(patch).toEqual({ sources: [...sources, ...missing], timeoutMs: 15000 })
+  expect(recommendedSearchUpdate({ ...patch, timeoutMs: 20000 })).toMatchObject({
+    missing: [], patch: { sources: patch.sources, timeoutMs: 20000 },
+  })
+  expect(recommendedSearchUpdate({ sources: Array(24).fill(sources[0]), timeoutMs: 1000 }).error).toContain('24')
+})
+
+it('Bitsearch 按卡片解码实体和 dn，提取元数据并忽略重复按钮、无关标题与无效磁力', async () => {
+  const href = 'magnet:?xt&#x3D;urn:btih:' + hash + '&amp;dn&#61;test&amp;tr&#x3d;udp%3A%2F%2Ftracker'
+  const { base, calls } = await mock(() => [
+    '<div class="torrent-result-card bg-white"><h3><a>剑来 &quot;4K&quot; &amp; HDR</a></h3>',
+    '<span>2.5 GiB</span><span>10/24/2024</span>',
+    '<span data-swarm-field="seeders">1,234</span><span>seeders</span>',
+    '<a href="' + href + '">Magnet</a><a href="' + href + '">Mobile</a></div>',
+    '<div class="torrent-result-card"><span>0 seeders</span><a href="magnet:?xt=urn:btih:' +
+      'b'.repeat(40) + '&amp;dn=%5Bbitsearch.to%5D+' + encodeURIComponent('剑来 第二季') + '">下载</a></div>',
+    '<div class="torrent-result-card"><h3>热门榜</h3><a href="magnet:?xt=urn:btih:' + 'c'.repeat(40) + '"></a></div>',
+    '<div class="torrent-result-card"><h3>剑来</h3><a href="magnet:?xt=urn:btih:bad"></a></div>',
+  ].join(''))
+  const cfg = config([source('bitsearch', base, 'bitsearch')])
+  const agg = new Aggregator()
+  const result = await agg.search('剑来 & test', cfg)
+  expect(calls[0].url.pathname).toBe('/search')
+  expect(calls[0].url.searchParams.get('q')).toBe('剑来 & test')
+  expect(calls[0].headers['user-agent']).toContain('Mozilla')
+  expect(result.sources[0].count).toBe(2)
+  expect(result.results).toMatchObject([
+    {
+      title: '剑来 "4K" & HDR', infoHash: hash, url: magnet + '&dn=test&tr=udp%3A%2F%2Ftracker',
+      size: 2.5 * 1024 ** 3, seeders: 1234, time: Date.parse('10/24/2024'),
+    },
+    { title: '剑来 第二季', seeders: 0, infoHash: 'b'.repeat(40) },
+  ])
+  expect((await agg.search('无匹配', cfg)).results).toEqual([])
+})
+
+it('Bitsearch 仅接受已知站点同路径跳转，跨站不转发请求头', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(new Response(null, {
+    status: 301, headers: { location: 'https://bitsearch.eu/search?q=test' },
+  })).mockResolvedValueOnce(new Response('<html></html>')).mockResolvedValueOnce(new Response(null, {
+    status: 301, headers: { location: 'https://example.org/search?q=other' },
+  }))
+  vi.stubGlobal('fetch', fetch)
+  try {
+    const cfg = config([{ ...source('bitsearch', '', 'bitsearch'), headers: { Authorization: 'secret' } }])
+    const agg = new Aggregator()
+    expect((await agg.search('test', cfg)).sources[0].status).toBe('ok')
+    expect(String(fetch.mock.calls[0][0])).toBe('https://bitsearch.to/search?q=test')
+    expect(fetch.mock.calls[0][1].redirect).toBe('manual')
+    expect(String(fetch.mock.calls[1][0])).toBe('https://bitsearch.eu/search?q=test')
+    expect(fetch.mock.calls[1][1].headers.has('authorization')).toBe(false)
+    expect((await agg.search('other', cfg)).sources[0].status).toBe('error')
+    expect(fetch).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.unstubAllGlobals()
   }
 })
 
@@ -91,6 +158,68 @@ it('ACG.RIP RSS 从 HTML 描述中提取完整链接及提取码，忽略截断�
     { title: '剑来 第2季', url: quark, code: 'q123' },
     { title: '剑来 第2季', url: 'https://pan.baidu.com/s/1test?pwd=b234', code: 'b234' },
   ])
+})
+
+it('ACGNX 保留 RSS 附件、描述中的磁力及体积、标题、日期，已有磁力时不拼详情页哈希', async () => {
+  const published = 'Sat, 09 May 2026 22:19:00 +0800'
+  const { base, calls } = await mock(() => rss(
+    '<title><![CDATA[剑来 4K]]></title><pubDate>' + published + '</pubDate>' +
+    '<link>https://share.acgnx.se/show-' + 'f'.repeat(40) + '.html</link>' +
+    '<description><![CDATA[<b>全集</b> | 23.3GB | <a href="' + quark + '">夸克</a>]]></description>' +
+    '<enclosure url="https://example.org/file"/><enclosure url="' + magnet + '&amp;dn=test"/>' +
+    '</item><item><title>剑来 1080P</title><description><![CDATA[' +
+    '<a href="magnet:?xt=urn:btih:' + 'b'.repeat(40) + '">下载</a>]]></description>'
+  ))
+  const acgnx = defaults().search.sources.find((s) => s.id === 'acgnx')!
+  const result = await new Aggregator().search('剑来', config([{
+    ...acgnx, url: acgnx.url.replace('https://share.acgnx.se', base),
+  }]))
+  expect(calls[0].url.searchParams.get('keyword')).toBe('剑来')
+  const meta = { title: '剑来 4K', time: Date.parse(published), size: Math.round(23.3 * 1024 ** 3) }
+  expect(result.results).toMatchObject([
+    { ...meta, url: quark },
+    { ...meta, infoHash: hash, url: magnet + '&dn=test' },
+    { title: '剑来 1080P', infoHash: 'b'.repeat(40) },
+  ])
+})
+
+it('Kisssub 从 link 或 guid 生成磁力，同时保留网盘链接和提取码，忽略非种子页', async () => {
+  const { base, calls } = await mock(() => rss(
+    '<title>剑来 第2季</title><guid isPermaLink="true">http://www.kisssub.org/show-' +
+    hash.toUpperCase() + '.html</guid><description><![CDATA[<a href="' + quark + '">' + quark + '</a>' +
+    '<p>度盘：<a href="https://pan.baidu.com/s/1test?pwd=6666">度盘</a></p>]]></description>' +
+    '</item><item><title>剑来 第1季</title><link>http://www.kisssub.org/show-' + 'a'.repeat(40) + '.html</link>' +
+    '</item><item><link>http://www.kisssub.org/user-' + 'c'.repeat(40) + '.html</link>'
+  ))
+  const kisssub = defaults().search.sources.find((s) => s.id === 'kisssub')!
+  const result = await new Aggregator().search('剑来', config([{
+    ...kisssub, url: kisssub.url.replace('https://www.kisssub.org', base),
+  }]))
+  expect(decodeURIComponent(calls[0].url.pathname)).toBe('/rss-剑来.xml')
+  expect(result.results).toMatchObject([
+    { title: '剑来 第2季', url: quark },
+    { title: '剑来 第2季', platform: 'baidu', code: '6666' },
+    { title: '剑来 第2季', infoHash: hash },
+    { title: '剑来 第1季', infoHash: 'a'.repeat(40) },
+  ])
+  expect(new URL(result.results[2].url).searchParams.get('dn')).toBe('剑来 第2季')
+})
+
+it('PanSou 大分类超过采样上限时，磁力优先并轮流保留各网盘', async () => {
+  const group = (host: string) => Array.from({ length: 300 }, (_, i) => ({
+    url: 'https://' + host + '/s/id' + i, note: '剑来',
+  }))
+  const { base } = await mock(() => ({
+    data: { merged_by_type: {
+      quark: group('pan.quark.cn'), baidu: group('pan.baidu.com'), uc: [],
+      magnet: [{ url: magnet, note: '剑来' }, { url: magnet.replace(hash, 'a'.repeat(40)), note: '剑来' }],
+    } },
+  }))
+  const { results } = await new Aggregator().search('剑来', config([source('pan', base, 'pansou')]))
+  expect(results).toHaveLength(100)
+  expect(results.slice(0, 6).map((r) => r.platform)).toEqual(['magnet', 'quark', 'baidu', 'magnet', 'quark', 'baidu'])
+  expect(results.filter((r) => r.platform === 'quark')).toHaveLength(49)
+  expect(results.filter((r) => r.platform === 'baidu')).toHaveLength(49)
 })
 
 it('PanSou 遇瞬时 400 重试一次，两次都携带浏览器请求头和鉴权', async () => {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Search,
+  BookOpen,
   ListChecks,
   Settings2,
   Sun,
@@ -18,6 +19,7 @@ import { api } from './api.js'
 import { SearchPage } from './SearchPage.js'
 import { Settings } from './Settings.js'
 import { Tasks } from './Tasks.js'
+import { Guide } from './Guide.js'
 import './tokens.css'
 import './style.css'
 
@@ -25,6 +27,7 @@ const pages = [
   { name: '资源搜索', icon: Search },
   { name: '任务中心', icon: ListChecks },
   { name: '系统设置', icon: Settings2 },
+  { name: '使用说明', icon: BookOpen },
 ]
 const logo = (
   <div className="logo">
@@ -187,12 +190,19 @@ function App() {
               </div>
             </header>
             <div hidden={page !== 0}>
-              <SearchPage settings={settings} notify={notify} refresh={loadTasks} go={setPage} />
+              <SearchPage
+                settings={settings}
+                setSettings={setSettings}
+                notify={notify}
+                refresh={loadTasks}
+                go={setPage}
+              />
             </div>
             {page === 1 && <Tasks tasks={tasks} refresh={loadTasks} notify={notify} />}
             {page === 2 && (
               <Settings data={settings} setData={setSettings} notify={notify} health={health} />
             )}
+            {page === 3 && <Guide />}
           </main>
         </>
       )}

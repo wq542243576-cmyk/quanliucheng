@@ -10,6 +10,7 @@ import type {
 } from '../../../shared/types.js'
 import { message, Problem } from '../../utils/http.js'
 import { pansou } from './providers/pansou.js'
+import { bitsearch } from './providers/bitsearch.js'
 import { knaben } from './providers/knaben.js'
 import { apibay } from './providers/apibay.js'
 import { torznab } from './providers/torznab.js'
@@ -17,7 +18,7 @@ import { nyaa } from './providers/nyaa.js'
 import { yts } from './providers/yts.js'
 import { custom } from './providers/custom.js'
 
-const adapters = { pansou, knaben, apibay, torznab, nyaa, yts, custom }
+const adapters = { pansou, bitsearch, knaben, apibay, torznab, nyaa, yts, custom }
 type Filters = { type?: SearchKind; platform?: Platform; sort?: Sort; refresh?: boolean }
 type Config = AppSettings['search']
 

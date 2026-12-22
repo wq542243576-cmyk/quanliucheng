@@ -51,7 +51,7 @@ export interface SearchResponse {
   sources: SourceTelemetry[]
   cached: boolean
 }
-export const providers = ['pansou', 'knaben', 'torznab', 'apibay', 'nyaa', 'yts', 'custom'] as const
+export const providers = ['pansou', 'bitsearch', 'knaben', 'torznab', 'apibay', 'nyaa', 'yts', 'custom'] as const
 export interface SearchSourceConfig {
   id: string
   name: string
@@ -65,10 +65,20 @@ export interface SearchSourceConfig {
   pattern?: string
 }
 export const defaultSearchTimeoutMs = 15000
+export const bitsearchUrl = 'https://bitsearch.to'
 export const knabenUrl = 'https://api.knaben.org/v1'
 export function recommendedSources(): SearchSourceConfig[] {
   return [
+    { id: 'bitsearch', name: 'Bitsearch', provider: 'bitsearch', enabled: true, url: bitsearchUrl },
     { id: 'knaben', name: 'Knaben', provider: 'knaben', enabled: true, url: knabenUrl },
+    {
+      id: 'acgnx',
+      name: 'ACGNX',
+      provider: 'custom',
+      mode: 'rss',
+      enabled: true,
+      url: 'https://share.acgnx.se/rss.xml?keyword={{query}}',
+    },
     {
       id: 'acgrip',
       name: 'ACG.RIP',
@@ -77,7 +87,26 @@ export function recommendedSources(): SearchSourceConfig[] {
       enabled: true,
       url: 'https://acg.rip/.xml?term={{query}}',
     },
+    {
+      id: 'kisssub',
+      name: 'Kisssub',
+      provider: 'custom',
+      mode: 'rss',
+      enabled: true,
+      url: 'https://www.kisssub.org/rss-{{query}}.xml',
+    },
   ]
+}
+export function recommendedSearchUpdate(search: { sources: SearchSourceConfig[]; timeoutMs: number | string }) {
+  const missing = recommendedSources().filter(
+    (item) => !search.sources.some(
+      (s) => s.id === item.id || s.url === item.url || (item.provider !== 'custom' && s.provider === item.provider)
+    )
+  )
+  const sources = [...search.sources, ...missing]
+  const timeoutMs = Math.max(Number(search.timeoutMs), defaultSearchTimeoutMs)
+  const error = sources.length > 24 ? '补充后将超过 24 个搜索源上限' : ''
+  return { missing, patch: { sources, timeoutMs }, error }
 }
 interface Account {
   url: string

@@ -13,10 +13,10 @@ import {
   Star,
 } from 'lucide-react'
 import {
-  defaultSearchTimeoutMs,
+  bitsearchUrl,
   knabenUrl,
   providers,
-  recommendedSources,
+  recommendedSearchUpdate,
   type Integration,
   type AppSettings,
   type Health,
@@ -86,6 +86,7 @@ const groups: [Integration, string][][] = [
 ]
 const hints = {
   pansou: 'https://example.com/api/search',
+  bitsearch: bitsearchUrl,
   knaben: knabenUrl,
   torznab: 'http://prowlarr:9696/1/api',
   apibay: 'https://apibay.org',
@@ -285,16 +286,9 @@ export function Settings({
   const favorites = (items: string[]) => update('openlist', { favorites: items })
   const sources = (items: SearchSourceConfig[]) => update('search', { sources: items })
   async function supplementSources() {
-    const missing = recommendedSources().filter(
-      (item) =>
-        !search.sources.some(
-          (s) => s.id === item.id || s.url === item.url || (item.provider === 'knaben' && s.provider === 'knaben')
-        )
-    )
-    const timeoutMs = Math.max(Number(search.timeoutMs), defaultSearchTimeoutMs)
-    if (!missing.length && timeoutMs === Number(search.timeoutMs)) return notify('推荐搜索源已齐全')
-    if (search.sources.length + missing.length > 24) return notify('补充后将超过 24 个搜索源上限', true)
-    const patch = { sources: [...search.sources, ...missing], timeoutMs }
+    const { missing, patch, error } = recommendedSearchUpdate(search)
+    if (error) return notify(error, true)
+    if (!missing.length && patch.timeoutMs === Number(search.timeoutMs)) return notify('推荐搜索源已齐全')
     if (draft !== data) {
       update('search', patch)
       return notify('已补充到当前草稿，请保存设置后生效')
@@ -480,7 +474,7 @@ export function Settings({
             <h2>搜索源管理</h2>
             <button
               disabled={busy}
-              title="补充 Knaben 和 ACG.RIP，单源超时不足 15 秒时调至 15 秒"
+              title="补充缺少的推荐源，单源超时不足 15 秒时调至 15 秒"
               onClick={supplementSources}
             >
               <Plus />

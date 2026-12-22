@@ -4,6 +4,19 @@ import { browserHeaders, extract, rows, type Provider } from './common.js'
 
 const retryStatuses = [400, 403, ...Array.from({ length: 100 }, (_, i) => 500 + i)]
 
+function interleave({ magnet, ...other }: Record<string, unknown>) {
+  const groups = [magnet, ...Object.values(other)].filter(Array.isArray)
+  const items = []
+  for (let index = 0; ; index++) {
+    const before = items.length
+    for (const group of groups) {
+      if (index < group.length) items.push(group[index])
+      if (items.length === 250) return items
+    }
+    if (items.length === before) return items
+  }
+}
+
 export const pansou: Provider = async ({ source, query, options }) => {
   const url = new URL(source.url)
   if (url.pathname === '/') url.pathname = '/api/search'
@@ -21,10 +34,10 @@ export const pansou: Provider = async ({ source, query, options }) => {
   if (response.code && ![0, 200].includes(Number(response.code))) throw new Problem('聚合接口返回错误')
   const data = response.data ?? response
   const list = data.merged_by_type
-    ? Object.values(data.merged_by_type).flat()
-    : rows(data.results || data.list || data)
+    ? interleave(data.merged_by_type)
+    : rows(data.results || data.list || data).slice(0, 250)
   const records = []
-  for (const item of list.slice(0, 250)) {
+  for (const item of list) {
     records.push(...extract(item, source.name))
     if (records.length >= 100) break
   }

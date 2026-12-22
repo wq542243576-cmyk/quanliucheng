@@ -25,6 +25,16 @@ export function browserHeaders(custom?: Record<string, string>) {
   return headers
 }
 export const rows = (value: any) => (Array.isArray(value) ? value : value ? [value] : [])
+const entities: Record<string, string> = {
+  amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', equals: '=',
+}
+export function decodeHtml(text: string) {
+  return text.replace(/&(amp|quot|apos|lt|gt|nbsp|equals|#x[\da-f]+|#\d+);/gi, (entity, name: string) => {
+    if (name[0] !== '#') return entities[name.toLowerCase()]
+    const code = name[1].toLowerCase() === 'x' ? parseInt(name.slice(2), 16) : Number(name.slice(1))
+    return code <= 0x10ffff ? String.fromCodePoint(code) : entity
+  })
+}
 export function date(value: unknown) {
   const n = Number(value)
   return (n > 0 ? (n < 1e12 ? n * 1000 : n) : Date.parse(String(value))) || undefined

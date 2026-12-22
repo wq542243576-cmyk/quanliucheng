@@ -1,13 +1,9 @@
 import { request, Problem } from '../../../utils/http.js'
-import { extract, feed, rows, type Provider } from './common.js'
+import { magnet, sizeBytes } from '../../../utils/parser.js'
+import { decodeHtml, extract, feed, rows, type Provider } from './common.js'
 
 function rssText(html: string) {
-  return html
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replace(/&(?:apos|#39);/gi, "'")
-    .replace(/&(?:nbsp|#160|#xa0);/gi, ' ')
+  return decodeHtml(html)
     // ACG.RIP may truncate the anchor text and closing tag after a complete href.
     .replace(/<a\b([^<>]*)>([^<]*)/gi, (_, attrs, label) => {
       const href = attrs.match(/\shref\s*=\s*["']?([^\s"'<>]+)/i)?.[1]
@@ -26,17 +22,21 @@ export const custom: Provider = async ({ source, query, options }) => {
   if (source.mode === 'html') {
     entries = [response.text]
   } else if (source.mode === 'rss') {
-    entries = (await feed(response.text)).map((item) => ({
-      ...item,
-      url: [
-        item.link,
-        item.guid,
-        rssText(item.description),
-        rssText(item['content:encoded']),
-        rssText(item.content),
-        item.enclosure?.['@_url'],
-      ].filter(Boolean).join(' '),
-    }))
+    entries = (await feed(response.text)).map((item) => {
+      const description = rssText(item.description)
+      const links = [
+        item.link, item.guid, description, rssText(item['content:encoded']), rssText(item.content),
+      ]
+      for (const enclosure of rows(item.enclosure)) {
+        const url = enclosure?.['@_url']
+        if (url && !links.some((text) => text.includes(url))) links.push(url)
+      }
+      if (!links.some((text) => /magnet:\?/i.test(text))) {
+        const hash = (item.link + ' ' + item.guid).match(/(?:^|\/)show-([a-f0-9]{40})\.html(?=[?#\s]|$)/i)?.[1]
+        if (hash) links.push(magnet(hash, item.title))
+      }
+      return { ...item, url: links.join(' '), size: item.size || sizeBytes(description) }
+    })
   } else {
     let data = response.json()
     for (const key of (source.path || '')

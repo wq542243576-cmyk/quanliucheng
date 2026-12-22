@@ -72,7 +72,7 @@ export async function request(url: string | URL, options: Options = {}) {
       method: opts.method ?? (opts.body ? 'POST' : 'GET'),
       signal,
       headers,
-      redirect: 'error' as const,
+      redirect: opts.redirect === 'manual' ? 'manual' as const : 'error' as const,
       ...(proxy && { dispatcher: agent }),
     }
     const res = await fetch(target, init)

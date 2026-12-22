@@ -458,6 +458,82 @@ header button.icon {
 .sources button {
   margin-left: auto;
 }
+.sourceUpgrade {
+  padding: 12px 16px;
+  background: var(--soft);
+  border-radius: var(--r-md);
+  font-size: 13px;
+}
+.sourceUpgrade small {
+  display: block;
+  margin-top: 3px;
+}
+.sourceUpgrade button {
+  color: var(--accent);
+  padding: 7px 12px;
+}
+.guide {
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.guide h2 svg,
+.guide summary::marker,
+.guideSteps li::marker {
+  color: var(--accent);
+}
+.guideSteps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+}
+.guideSteps li {
+  background: var(--bg-base);
+  border-radius: var(--r-md);
+  padding: 15px;
+  list-style-position: inside;
+}
+.guideSteps h3 {
+  display: inline;
+}
+.guide code {
+  font-size: 0.94em;
+  color: var(--accent);
+  background: var(--soft);
+  border-radius: var(--r-sm);
+  padding: 1px 4px;
+}
+.guide details {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.guide summary,
+.guide dt,
+.guideSteps li::marker {
+  font-weight: 600;
+}
+.guide details ol,
+.guide p + p,
+.guide details p,
+.guideSteps p {
+  margin: 8px 0 0;
+}
+.guide details ol {
+  padding-left: 22px;
+  color: var(--text-secondary);
+}
+.guide dl,
+.guide dd {
+  margin: 0;
+}
+.guide dd {
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+.guide dd + dt {
+  margin-top: 14px;
+}
 .dot {
   width: 7px;
   height: 7px;
@@ -688,6 +764,9 @@ body:has(dialog[open]) {
   margin-left: auto;
 }
 @media (max-width: 1000px) {
+  .guideSteps {
+    grid-template-columns: 1fr;
+  }
   aside {
     width: 185px;
     padding-inline: 11px;
@@ -721,7 +800,7 @@ body:has(dialog[open]) {
   }
   nav {
     margin: 0;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 8px;
   }
   nav button {
