@@ -1,5 +1,5 @@
 import type { SearchResult, SearchSourceConfig } from '../../../../shared/types.js'
-import { parseLinks, sizeBytes } from '../../../utils/parser.js'
+import { parseLinks, sizeBytes, type LinkFilter } from '../../../utils/parser.js'
 import { Problem } from '../../../utils/http.js'
 
 export interface Context {
@@ -39,14 +39,14 @@ export function date(value: unknown) {
   const n = Number(value)
   return (n > 0 ? (n < 1e12 ? n * 1000 : n) : Date.parse(String(value))) || undefined
 }
-export function extract(row: any, source: string, title?: string): SearchResult[] {
-  if (typeof row === 'string') return parseLinks(row, { source, title })
+export function extract(row: any, source: string, title?: string, include?: LinkFilter): SearchResult[] {
+  if (typeof row === 'string') return parseLinks(row, { source, title }, include)
   if (!row || typeof row !== 'object') return []
   const label = row.title || row.note || row.name || title
   if (Array.isArray(row.links)) {
     const results = []
     for (const item of row.links.slice(0, 100)) {
-      if (!Array.isArray(item?.links)) results.push(...extract(item, source, label))
+      if (!Array.isArray(item?.links)) results.push(...extract(item, source, label, include))
       if (results.length >= 100) break
     }
     return results
@@ -60,7 +60,7 @@ export function extract(row: any, source: string, title?: string): SearchResult[
     time: date(row.datetime || row.time || row.pubDate || row.times || row.createdAt || row.publishDate),
     size: sizeBytes(String(row.size)),
     seeders: Number(row.seeders) || undefined,
-  })
+  }, include)
 }
 function xmlText(value: unknown): string {
   if (typeof value === 'string') return value.trim()

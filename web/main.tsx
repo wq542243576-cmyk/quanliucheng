@@ -198,7 +198,7 @@ function App() {
                 go={setPage}
               />
             </div>
-            {page === 1 && <Tasks tasks={tasks} refresh={loadTasks} notify={notify} />}
+            {page === 1 && <Tasks tasks={tasks} settings={settings} refresh={loadTasks} notify={notify} />}
             {page === 2 && (
               <Settings data={settings} setData={setSettings} notify={notify} health={health} />
             )}

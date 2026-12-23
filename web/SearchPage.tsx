@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Search,
   ClipboardPaste,
@@ -27,8 +27,10 @@ import {
   type SearchResult,
   type SearchResponse,
   type SearchKind,
+  type Platform,
   type Sort,
 } from '../shared/types.js'
+import { filterSearchResults } from '../shared/search.js'
 import { api, copy, bytes, searchResources, type Notify } from './api.js'
 import { ActionModal } from './ActionModal.js'
 
@@ -49,7 +51,7 @@ export function SearchPage({
   const [query, setQuery] = useState('')
   const [history, setHistory] = useState<string[]>([])
   const [type, setType] = useState<SearchKind>('all')
-  const [platform, setPlatform] = useState('')
+  const [platform, setPlatform] = useState<Platform | ''>('')
   const [sort, setSort] = useState<Sort>('relevance')
   const [response, setResponse] = useState<SearchResponse>()
   const [keyword, setKeyword] = useState('')
@@ -58,6 +60,7 @@ export function SearchPage({
   const [error, setError] = useState('')
   const [action, setAction] = useState<SearchResult | null>()
   const [limit, setLimit] = useState(30)
+  const request = useRef<AbortController>(undefined)
   const sources = settings.search.sources.filter((s) => s.enabled)
   const upgrade = recommendedSearchUpdate(settings.search)
   async function addSources() {
@@ -77,41 +80,69 @@ export function SearchPage({
       .then(setHistory)
       .catch((e) => notify(e.message, true))
   }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     setResponse(undefined)
     setKeyword('')
+    setQuery('')
+    setError('')
+    setAction(undefined)
+    setBusy(false)
+    setType('all')
+    setPlatform('')
+    setSort('relevance')
+    setLimit(30)
+    return () => {
+      request.current?.abort()
+      request.current = undefined
+    }
   }, [settings])
-  async function search(q: string, kind = type, drive = platform, order = sort, forceRefresh = false) {
+  async function search(q: string, forceRefresh = false) {
     const text = q.trim()
-    if (!text || busy || adding) return
+    if (!text || request.current || adding) return
+    const controller = new AbortController()
+    const { signal } = controller
+    request.current = controller
     setQuery(text)
     setError('')
     setBusy(true)
     try {
       if (/https?:\/\/|magnet:\?/i.test(text)) {
-        setAction(await api<SearchResult>('parse', 'POST', { text }))
+        const result = await api<SearchResult>('parse', 'POST', { text }, signal)
+        if (!signal.aborted) setAction(result)
         return
       }
       setKeyword(text)
       setLimit(30)
-      setHistory([text, ...history.filter((h) => h !== text)].slice(0, 20))
-      setResponse(
-        await searchResources({
-          query: text,
-          type: kind,
-          platform: drive || undefined,
-          sort: order,
-          refresh: forceRefresh,
-        })
-      )
+      setHistory((items) => [text, ...items.filter((h) => h !== text)].slice(0, 20))
+      const result = await searchResources(text, forceRefresh, signal)
+      if (!signal.aborted) setResponse(result)
     } catch (e) {
-      setError((e as Error).message)
-      setResponse(undefined)
+      if (!signal.aborted) {
+        setError((e as Error).message)
+        setResponse(undefined)
+      }
     } finally {
-      setBusy(false)
+      if (request.current === controller) {
+        request.current = undefined
+        setBusy(false)
+      }
     }
   }
-  const results = response?.results
+  const results = useMemo(
+    () => response && filterSearchResults(response.results, keyword, { type, platform: platform || undefined, sort }),
+    [response, keyword, type, platform, sort]
+  )
+  const counts = useMemo(() => {
+    if (!response) return
+    const all = response.results.length
+    const drive = response.results.filter((r) => r.type === 'drive').length
+    return { all, drive, magnet: all - drive }
+  }, [response])
+  function selectKind(kind: SearchKind) {
+    setType(kind)
+    setPlatform('')
+    setLimit(30)
+  }
   const failed = response?.sources.filter((s) => s.status !== 'ok') || []
   return (
     <div className="stack">
@@ -196,20 +227,18 @@ export function SearchPage({
         </div>
       </section>
       <section className="filters">
-        <div className="tabs">
+        <div className="tabs searchKinds">
           {(Object.keys(kinds) as SearchKind[]).map((kind) => (
             <button
               key={kind}
               disabled={busy}
               className={type === kind ? 'active' : ''}
-              onClick={() => {
-                setType(kind)
-                setPlatform('')
-                void search(keyword, kind, '')
-              }}
+              aria-pressed={type === kind}
+              onClick={() => selectKind(kind)}
             >
               {kind === 'drive' ? <HardDrive /> : kind === 'magnet' ? <Magnet /> : null}
               {kinds[kind]}
+              {!busy && counts && <small>{counts[kind]}</small>}
             </button>
           ))}
         </div>
@@ -220,8 +249,8 @@ export function SearchPage({
               disabled={busy}
               value={platform}
               onChange={(e) => {
-                setPlatform(e.target.value)
-                void search(keyword, type, e.target.value)
+                setPlatform(e.target.value as Platform | '')
+                setLimit(30)
               }}
             >
               <option value="">全部网盘</option>
@@ -243,7 +272,7 @@ export function SearchPage({
               onChange={(e) => {
                 const order = e.target.value as Sort
                 setSort(order)
-                void search(keyword, type, platform, order)
+                setLimit(30)
               }}
             >
               <option value="relevance">相关性</option>
@@ -273,15 +302,17 @@ export function SearchPage({
         })}
         {!sources.length && <button onClick={() => go(2)}>添加搜索源</button>}
         {response?.cached && !busy && <small>来自缓存</small>}
-        {!busy && (response?.cached || failed.length > 0) && (
-          <button onClick={() => search(keyword, type, platform, sort, true)}>
-            <RefreshCw />
-            强制刷新
+        <div className="sourceActions">
+          {!busy && response && (
+            <button disabled={adding} onClick={() => search(keyword, true)}>
+              <RefreshCw />
+              强制刷新
+            </button>
+          )}
+          <button className="icon" title="管理搜索源" aria-label="管理搜索源" onClick={() => go(2)}>
+            <Settings2 />
           </button>
-        )}
-        <button className="icon" title="管理搜索源" aria-label="管理搜索源" onClick={() => go(2)}>
-          <Settings2 />
-        </button>
+        </div>
       </div>
       {!!upgrade.missing.length && (
         <div className="sourceUpgrade between wrap">
@@ -388,6 +419,7 @@ export function SearchPage({
                   ? '尝试调整关键词、筛选条件或搜索源'
                   : '输入关键词聚合搜索，或粘贴分享链接直接转存'}
               </p>
+              {!!counts?.all && <button onClick={() => selectKind('all')}>查看全部结果</button>}
             </div>
           )}
         </>

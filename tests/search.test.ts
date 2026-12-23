@@ -5,6 +5,8 @@ import { request } from '../server/utils/http.js'
 import { validate } from '../server/utils/security.js'
 import { mock, hash, magnet } from './mock.js'
 import { recommendedSearchUpdate, type SearchSourceConfig } from '../shared/types.js'
+import { filterSearchResults } from '../shared/search.js'
+import { parseLinks } from '../server/utils/parser.js'
 
 const rss = (item: string) => '<rss version="2.0"><channel><item>' + item + '</item></channel></rss>'
 const quark = 'https://pan.quark.cn/s/ab12'
@@ -45,7 +47,7 @@ it('首次配置启用十三个来源，三个按需开启，支持 PANSOU_URL',
 
 it('推荐源合并保留停用项、镜像、同地址来源及较长超时，重复补充无变化', () => {
   const sources = [
-    { ...source('mirror', 'https://example.org', 'bitsearch'), enabled: false },
+    { ...source('mirror', 'https://example.org', 'bitsearch'), enabled: false, apiKey: 'test-key', headers: { Authorization: 'test-header' } },
     { ...source('acgrip', 'https://example.org/rss'), enabled: false },
     { ...source('own', 'https://www.kisssub.org/rss-{{query}}.xml'), mode: 'rss' as const },
   ]
@@ -180,17 +182,20 @@ it('Knaben POST 中文查询，优先使用磁力链接并支持哈希和实时�
       { title: '剑来 4K', magnetUrl: magnet, bytes: 4096, seeders: 0, liveSeeders: 9, date: '2026-01-01' },
       { title: '剑来 1080p', hash: 'b'.repeat(40), liveSeeders: 8 },
       { title: '剑来', hash: 'invalid' },
+      ...Array.from({ length: 96 }, () => ({ title: '剑来', hash: 'invalid' })),
+      { title: '剑来 720p', hash: 'c'.repeat(40) },
     ],
   }))
   const result = await new Aggregator().search('剑来', config([source('knaben', base + '/v1', 'knaben')]))
   expect(calls[0]).toMatchObject({
-    method: 'POST', body: { query: '剑来', size: 50, order_by: 'seeders' },
+    method: 'POST', body: { query: '剑来', size: 100, order_by: 'seeders' },
   })
   expect(calls[0].url.pathname).toBe('/v1')
   expect(calls[0].headers['user-agent']).toContain('Mozilla')
   expect(result.results).toMatchObject([
     { title: '剑来 4K', url: magnet, infoHash: hash, size: 4096, seeders: 0, time: Date.parse('2026-01-01') },
     { title: '剑来 1080p', infoHash: 'b'.repeat(40), seeders: 8 },
+    { title: '剑来 720p', infoHash: 'c'.repeat(40) },
   ])
 })
 
@@ -320,7 +325,7 @@ it('Kisssub 从 link 或 guid 生成磁力，同时保留网盘链接和提取�
 })
 
 it('PanSou 大分类超过采样上限时，磁力优先并轮流保留各网盘', async () => {
-  const group = (host: string) => Array.from({ length: 300 }, (_, i) => ({
+  const group = (host: string) => Array.from({ length: 1500 }, (_, i) => ({
     url: 'https://' + host + '/s/id' + i, note: '剑来',
   }))
   const { base } = await mock(() => ({
@@ -334,6 +339,103 @@ it('PanSou 大分类超过采样上限时，磁力优先并轮流保留各网盘
   expect(results.slice(0, 6).map((r) => r.platform)).toEqual(['magnet', 'quark', 'baidu', 'magnet', 'quark', 'baidu'])
   expect(results.filter((r) => r.platform === 'quark')).toHaveLength(49)
   expect(results.filter((r) => r.platform === 'baidu')).toHaveLength(49)
+})
+
+it('PanSou 在采样前合并重复候选，保留跨平台轮取及靠后的有效候选', async () => {
+  const { base } = await mock(() => ({ data: { merged_by_type: {
+    quark: [
+      ...Array.from({ length: 280 }, () => ({ url: quark, note: '剑来 4K' })),
+      { url: quark + '?pwd=abcd', note: '剑来 HDR', size: '2 GB' },
+      { url: 'https://pan.quark.cn/s/next', note: '剑来 4K' },
+    ],
+    baidu: [{ url: 'https://pan.baidu.com/s/1other', note: '剑来 4K' }],
+    magnet: [
+      { url: magnet, note: '剑来 4K', seeders: 1 },
+      { url: magnet.replace(hash, hash.toUpperCase()), note: '剑来 HDR', seeders: 7 },
+    ],
+  } } }))
+  const { results, sources } = await new Aggregator().search('剑来', config([source('pan', base, 'pansou')]))
+  expect(sources[0].count).toBe(4)
+  expect(results).toMatchObject([
+    { platform: 'magnet', seeders: 7, tags: ['4K', 'HDR'] },
+    { url: quark, code: 'abcd', size: 2 * 1024 ** 3, tags: ['4K', 'HDR'] },
+    { platform: 'baidu' },
+    { shareId: 'next' },
+  ])
+})
+
+it.each(['list', 'results'])('PanSou 扁平 %s 的预算计入无效项和重复项，已满平台仍补充元数据', async (field) => {
+  const list = [
+    ...Array.from({ length: 281 }, () => ({ url: quark, note: '剑来 4K' })),
+    ...Array.from({ length: 99 }, (_, i) => ({ url: 'https://pan.quark.cn/s/id' + i, note: '剑来 4K' })),
+    ...Array.from({ length: 619 }, (_, i) => i % 2 ? null : quark),
+    {
+      url: 'https://pan.quark.cn/s/full ' + quark + '?pwd=abcd https://pan.baidu.com/s/1boundary',
+      note: '剑来 HDR',
+      size: '2 GB',
+    },
+    { url: magnet, note: '剑来' },
+  ]
+  const { base } = await mock(() => ({ data: { [field]: list } }))
+  const { results } = await new Aggregator().search('剑来', config([source('pan', base, 'pansou')]))
+  expect(results).toHaveLength(100)
+  expect(results[0]).toMatchObject({ url: quark, code: 'abcd', size: 2 * 1024 ** 3, tags: ['4K', 'HDR'] })
+  expect(results[1]).toMatchObject({ platform: 'baidu', shareId: '1boundary' })
+  expect(results.some((r) => r.platform === 'magnet')).toBe(false)
+})
+
+it('PanSou 分组共享扫描预算，按轮计入内嵌链接和无效项', async () => {
+  const { base } = await mock(() => ({ data: { merged_by_type: {
+    quark: [
+      ...Array.from({ length: 4 }, () => ({ links: Array(100).fill(null) })),
+      {
+        note: '剑来 HDR',
+        links: [...Array(94).fill(null), quark, 'https://pan.quark.cn/s/outside'],
+      },
+    ],
+    magnet: [...Array(499).fill(null), { url: magnet, note: '剑来' }, { url: magnet.replace(hash, 'a'.repeat(40)) }],
+  } } }))
+  const { results } = await new Aggregator().search('剑来', config([source('pan', base, 'pansou')]))
+  expect(results).toMatchObject([
+    { url: magnet },
+    { url: quark, title: '剑来 HDR', tags: ['HDR'] },
+  ])
+})
+
+it('聚合先统一去重并合并元数据，超过 500 条按来源轮取，较少时沿用配置顺序', async () => {
+  const { base } = await mock(({ url }) => {
+    const id = Number(url.pathname.slice(1))
+    return [
+      { title: id ? '样本 HDR' : '样本 4K', url: quark, code: id ? 'abcd' : '' },
+      ...Array.from({ length: 99 }, (_, n) => ({
+        title: '样本 4K', url: 'https://pan.quark.cn/s/s' + id + '-' + n,
+      })),
+    ]
+  })
+  const sources = Array.from({ length: 6 }, (_, i) => source(String(i), base + '/' + i))
+  const small = await new Aggregator().search('样本', config(sources.slice(0, 5)))
+  expect(small.results).toHaveLength(496)
+  expect(small.results.slice(0, 100).every((r) => r.source === '0')).toBe(true)
+  const large = await new Aggregator().search('样本', config(sources))
+  expect(large.results).toHaveLength(500)
+  expect(new Set(large.results.map((r) => r.key)).size).toBe(500)
+  expect(large.results.slice(0, 6).map((r) => r.source)).toEqual(['0', '1', '2', '3', '4', '5'])
+  expect(large.results[0]).toMatchObject({ url: quark, title: '样本 4K', code: 'abcd', tags: ['4K', 'HDR'] })
+  expect(large.sources.map((s) => s.count)).toEqual(Array(6).fill(100))
+  for (const s of sources) expect(large.results.filter((r) => r.source === s.name).length).toBeGreaterThanOrEqual(83)
+})
+
+it('共享分类、平台和四种排序保留原结果及同分条目的顺序', () => {
+  const [drive] = parseLinks(quark, { title: 'test', size: 400, time: 3 })
+  const [a] = parseLinks(magnet, { title: 'test two', seeders: 5, time: 2 })
+  const [b] = parseLinks(magnet.replace(hash, 'c'.repeat(40)), { title: 'test one', seeders: 9, size: 800 })
+  const items = Object.freeze([a, b, drive])
+  expect(filterSearchResults(items, ' TEST ', {})).toEqual([drive, a, b])
+  expect(filterSearchResults(items, 'test', { type: 'magnet', sort: 'seeders' })).toEqual([b, a])
+  expect(filterSearchResults(items, 'test', { sort: 'size' })).toEqual([b, drive, a])
+  expect(filterSearchResults(items, 'test', { sort: 'time' })).toEqual([drive, a, b])
+  expect(filterSearchResults(items, 'test', { type: 'all', platform: 'quark' })).toEqual([drive])
+  expect(items).toEqual([a, b, drive])
 })
 
 it('PanSou 遇瞬时 400 重试一次，两次都携带浏览器请求头和鉴权', async () => {

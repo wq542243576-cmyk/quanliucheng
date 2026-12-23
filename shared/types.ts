@@ -173,6 +173,7 @@ export interface TransferRequest {
   title: string
   code?: string
   channel: Channel
+  openlistTool?: string
   target: string
   refreshPath: string
   refresh: boolean
@@ -191,6 +192,17 @@ export interface OpenListEntry {
   name: string
   is_dir: boolean
   size: number
+}
+export interface OpenListDirectory {
+  entries: OpenListEntry[]
+  provider: string | null
+  write: boolean | null
+}
+export function isOpenListToolName(name: unknown): name is string {
+  return typeof name === 'string' && name === name.trim() && /^[\p{L}\p{N}][\p{L}\p{N} ._+-]{0,79}$/u.test(name)
+}
+export function isOpenListMagnetTool(name: unknown): name is string {
+  return isOpenListToolName(name) && name.toLowerCase() !== 'simplehttp'
 }
 export interface Health {
   status: string

@@ -110,9 +110,20 @@ export class TaskManager {
       title: input.title || resource.title,
     }
   }
+  private async prepare(input: TransferRequest, selected?: string) {
+    const task = this.validate(input)
+    if (task.channel !== 'openlist') {
+      if (selected !== undefined) throw new Problem('此通道不使用 OpenList 离线下载工具')
+      return task
+    }
+    const openlist = this.services.openlist
+    if (selected !== undefined) await openlist.validateTool(task.target, selected)
+    task.openlistTool = selected ?? task.openlistTool ?? openlist.defaultTool
+    return task
+  }
   async add(input: TransferRequest) {
     const task: TaskRecord = {
-      ...this.validate(input),
+      ...await this.prepare(input, input.openlistTool),
       id: randomUUID(),
       status: 'queued',
       progress: 0,
@@ -123,13 +134,15 @@ export class TaskManager {
     this.schedule(0)
     return task
   }
-  async retry(id: string) {
+  async retry(id: string, openlistTool?: string) {
+    const prev = this.store.tasks.value.find((t) => t.id === id)
+    if (prev?.status !== 'failed') throw new Problem('只能重试失败任务')
+    const normalized = await this.prepare(prev, openlistTool)
     await this.store.tasks.update((list) => {
-      const prev = list.find((t) => t.id === id)
-      if (prev?.status !== 'failed') throw new Problem('只能重试失败任务')
-      const normalized = this.validate(prev)
+      const current = list.find((t) => t.id === id)
+      if (current?.status !== 'failed' || current !== prev) throw new Problem('只能重试失败任务')
       return list.map((t) =>
-        t.id !== id
+        t !== current
           ? t
           : {
               ...t,
@@ -172,10 +185,15 @@ export class TaskManager {
         await this.patch(id, { status: 'failed', error: '提交时服务中断，请核对目标端再重试' })
         continue
       }
-      if (!remoteId) await this.patch(id, { status: 'running' })
+      let input = task
+      if (!remoteId) {
+        const openlistTool = task.channel === 'openlist' ? task.openlistTool ?? services.openlist.defaultTool : undefined
+        input = { ...task, openlistTool }
+        await this.patch(id, task.channel === 'openlist' ? { status: 'running', openlistTool } : { status: 'running' })
+      }
       let progress
       try {
-        progress = remoteId ? await client.check!(remoteId, task) : await client.start(task)
+        progress = remoteId ? await client.check!(remoteId, task) : await client.start(input)
         this.misses.delete(id)
       } catch (error) {
         const count = (this.misses.get(id) || 0) + 1

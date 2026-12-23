@@ -1,13 +1,11 @@
 import type {
   AppSettings,
-  Platform,
-  SearchKind,
   SearchSourceConfig,
   SearchResponse,
   SearchResult,
-  Sort,
   SourceTelemetry,
 } from '../../../shared/types.js'
+import { filterSearchResults, mergeSearchMetadata, takeRoundRobin, type SearchFilters } from '../../../shared/search.js'
 import { message, Problem } from '../../utils/http.js'
 import { pansou } from './providers/pansou.js'
 import { bitsearch } from './providers/bitsearch.js'
@@ -20,7 +18,7 @@ import { yts } from './providers/yts.js'
 import { custom } from './providers/custom.js'
 
 const adapters = { pansou, bitsearch, knaben, animegarden, apibay, torznab, nyaa, yts, custom }
-type Filters = { type?: SearchKind; platform?: Platform; sort?: Sort; refresh?: boolean }
+type Filters = SearchFilters & { refresh?: boolean }
 type Config = AppSettings['search']
 
 async function aggregate(query: string, config: Config): Promise<SearchResponse> {
@@ -72,20 +70,19 @@ async function aggregate(query: string, config: Config): Promise<SearchResponse>
   }
   await Promise.all(Array.from({ length: Math.min(5, sources.length) }, worker))
   const unique = new Map<string, SearchResult>()
-  for (const { records } of groups)
+  const keysBySource = groups.map(({ records }) => {
+    const keys: string[] = []
     for (const row of records) {
       const prev = unique.get(row.key)
-      if (!prev) unique.set(row.key, row)
-      else {
-        prev.code ||= row.code
-        prev.size ||= row.size
-        prev.time ||= row.time
-        if ((row.seeders ?? -1) > (prev.seeders ?? -1)) prev.seeders = row.seeders
-        prev.tags = [...new Set([...prev.tags, ...row.tags])]
-      }
+      if (!prev) keys.push(row.key)
+      unique.set(row.key, prev ? mergeSearchMetadata(prev, row) : row)
     }
+    return keys
+  })
   return {
-    results: Array.from(unique.values()).slice(0, 500),
+    results: unique.size <= 500
+      ? [...unique.values()]
+      : takeRoundRobin(keysBySource, 500).map((key) => unique.get(key)!),
     sources: groups.map((g) => g.status),
     cached: false,
   }
@@ -143,21 +140,6 @@ export class Aggregator {
       }
       data = await job
     }
-    const results = data.results.filter(
-      (r) =>
-        (!filters.type || filters.type === 'all' || r.type === filters.type) &&
-        (!filters.platform || filters.platform === r.platform)
-    )
-    const sort = filters.sort || 'relevance'
-    const score = (row: SearchResult) => {
-      const t = row.title.toLowerCase()
-      if (sort !== 'relevance') return row[sort] || 0
-      return (
-        Number(t === key) * 100 +
-        Number(t.includes(key)) * 10 +
-        key.split(/\s+/).filter((w) => t.includes(w)).length
-      )
-    }
-    return { ...data, results: results.sort((a, b) => score(b) - score(a)) }
+    return { ...data, results: filterSearchResults(data.results, key, filters) }
   }
 }

@@ -10,7 +10,7 @@ export function Guide() {
           <li>
             <h3>连接 OpenList</h3>
             <p>在「系统设置 → 媒体联动」填局域网 IP 和映射端口，如 <code>http://192.168.1.10:5244</code>。共用 Docker 网络时可填 <code>http://openlist:5244</code>。</p>
-            <p>填 Token 或账号密码，指定可写目录。先在 OpenList 配好离线工具，再在这里测试连接、选取可用工具并保存。</p>
+            <p>填 Token 或账号密码，指定可写目录。先在 OpenList 配好离线工具，再按配置目录测试连接、选取默认工具并保存。</p>
           </li>
           <li>
             <h3>选择保存方式</h3>
@@ -81,22 +81,23 @@ export function Guide() {
           <h3>磁力链接点「一键下载」，按保存位置选通道</h3>
           <dl>
             <dt>OpenList 离线下载 · 推荐存网盘</dt>
-            <dd>选择可写的网盘挂载目录，如 <code>/云盘/电影</code>。用 aria2 等工具时，先下载到临时目录，再由 OpenList 自动上传。大文件要预留临时空间。</dd>
+            <dd>选择可写的网盘挂载目录，如 <code>/云盘/电影</code>，再选择支持磁力的离线工具。光鸭挂载可用原生工具时会自动选中 <code>GuangYaPan</code>，也可手动更换。用 aria2 等工具时先下载到临时目录，再由 OpenList 上传。</dd>
             <dt>PikPak 离线 · 节省本地空间</dt>
             <dd>直接在 PikPak 云端处理，命中缓存时可秒存，不占用本地 256 GB 硬盘存放影片。速度和容量取决于资源与账号额度。</dd>
             <dt>Aria2 / qBittorrent · 本地下载</dt>
             <dd>填下载器容器内的保存路径，如 <code>/downloads/movies</code>。文件留在本地，占用磁盘空间，需把该目录共享给 Jellyfin 才能入库。</dd>
           </dl>
         </div>
-        <p>提交前可勾选刷新 OpenList 目录和扫描 Jellyfin。直存时请将刷新路径设为同一文件夹在 OpenList 中的挂载路径。提交后在「任务中心」看进度。</p>
+        <p>提交前可勾选刷新 OpenList 目录和扫描 Jellyfin。直存时请将刷新路径设为同一文件夹在 OpenList 中的挂载路径。「任务中心」会显示使用的工具和错误详情，OpenList 任务重试时可在原目录重新选工具。</p>
       </section>
 
       <section className="card stack">
         <h2 className="row"><Radio />让搜索源更全、更稳</h2>
+        <p>搜索后可即时切换类别、平台和排序，部分来源失败时仍可筛选已返回的资源。去任务中心再返回会保留结果，点击「强制刷新」可重新请求。</p>
         <p>旧版可在「资源搜索」点「一键添加并保存」，或到「系统设置 → 搜索源」补充推荐搜索源。搜索词会发送给启用的来源，仅启用自己信任的服务。</p>
         <dl>
           <dt>默认启用 13 个来源</dt>
-          <dd>PanSou 聚合网盘和磁力，Yuneu 云盘搜提供网盘分享。Bitsearch 最多搜索两页，去重后最多返回 40 条磁力。Knaben 支持中文，APIBay 适合英文片名。</dd>
+          <dd>PanSou 按磁力和各网盘平台轮流取数，Yuneu 云盘搜提供网盘分享。Bitsearch 最多搜索两页，去重后最多返回 40 条磁力。Knaben 支持中文，每次最多请求 100 条。APIBay 适合英文片名。</dd>
           <dd>AnimeGarden、Mikan 蜜柑、ACGNX、ACGNX 全球、ACG.RIP、Kisssub、Comicat 漫猫和 MioBT 补充动漫磁力或网盘分享。MioBT 使用 HTTP 明文传输搜索词和结果。</dd>
           <dt>按需启用 3 个来源</dt>
           <dd>可按网络情况开启 Nyaa 和 YTS，或配置 Torznab 接入自己的索引器。所有来源合计最多 48 个，包含已停用的来源。</dd>

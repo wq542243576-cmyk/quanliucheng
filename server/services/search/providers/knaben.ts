@@ -7,11 +7,11 @@ export const knaben: Provider = async ({ source, query, options }) => {
   const response = await json(source.url || knabenUrl, {
     ...options,
     headers: browserHeaders(options.headers),
-    json: { query, size: 50, order_by: 'seeders' },
+    json: { query, size: 100, order_by: 'seeders' },
   })
   const hits = response?.hits
   if (!Array.isArray(hits)) throw new Problem('Knaben 响应异常')
-  return hits.slice(0, 50).flatMap((hit) => {
+  return hits.slice(0, 100).flatMap((hit) => {
     if (typeof hit?.title !== 'string') return []
     const link = typeof hit.magnetUrl === 'string' && /^magnet:\?/i.test(hit.magnetUrl)
       ? hit.magnetUrl

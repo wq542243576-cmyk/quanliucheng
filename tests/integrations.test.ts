@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest'
 import { OpenList } from '../server/services/integrations/openlist.js'
+import { preferredOpenListTool } from '../web/OpenListTool.js'
 import { Jellyfin } from '../server/services/integrations/jellyfin.js'
 import { Quark } from '../server/services/integrations/quark.js'
 import { Aliyun } from '../server/services/integrations/aliyun.js'
@@ -229,7 +230,8 @@ it('OpenList 根目录只匹配根目录或同一任务，兼容空上传队列�
   expect((await check()).done).toBe(true)
   undone = {}
   done = 'invalid'
-  expect((await check()).done).toBe(true)
+  await expect(check()).rejects.toThrow('查询上传进度失败')
+  undone = []
   done = [{ name: 'tid to (/Other)', state: 'errored' }]
   await expect(check()).rejects.toThrow('上传失败')
   info = null
@@ -238,6 +240,88 @@ it('OpenList 根目录只匹配根目录或同一任务，兼容空上传队列�
     info = { state }
     await expect(check()).rejects.toThrow('下载失败或已取消')
   }
+})
+
+it('OpenList 按真实挂载类型优先光鸭，未知目录可以手选，其他目录优先可用默认工具', () => {
+  const tools = ['GuangYaPan', 'aria2', 'qBittorrent']
+  expect(preferredOpenListTool('GuangYaPan', tools, 'aria2')).toBe('GuangYaPan')
+  expect(preferredOpenListTool('GuangYaPan', ['aria2'], 'aria2')).toBe('aria2')
+  expect(preferredOpenListTool('Local', tools, 'qBittorrent')).toBe('qBittorrent')
+  expect(preferredOpenListTool('Local', tools, 'GuangYaPan')).toBe('')
+  expect(preferredOpenListTool(null, tools, 'aria2')).toBe('')
+  expect(preferredOpenListTool('Local', tools, 'missing')).toBe('')
+})
+
+it('OpenList 区分登录、权限、提交、下载和上传异常，保留安全的短原因', async () => {
+  let loginFails = true
+  let state = 5
+  let submits = 0
+  const raw = '远端拒绝，空间不足。 https://admin:pass@nas.test/download?token=abc ' +
+    'Authorization: Bearer temporary-token password="hello world" 远端密钥 private-token ' +
+    'magnet:?xt=urn:btih:' + 'a'.repeat(40) + '\n  at /private/server.go:39'
+  const { base, calls } = await mock(({ url }, res) => {
+    switch (url.pathname) {
+      case '/api/auth/login':
+        return loginFails ? { code: 401, message: '账号被锁定 password=private-pass' }
+          : { code: 200, data: { token: 'session-secret' } }
+      case '/api/fs/list':
+        res.statusCode = 403
+        return { message: '目录受保护 token=session-secret' }
+      case '/api/fs/add_offline_download':
+        submits++
+        return { code: 500, message: raw + ' 附加说明'.repeat(100) }
+      case '/api/task/offline_download/info':
+        return { code: 200, data: { state, status: '上传', error: raw } }
+      case '/api/task/offline_download_transfer/undone':
+        return { code: 200, data: [] }
+      case '/api/task/offline_download_transfer/done':
+        return { code: 200, data: [{ name: 'tid to (/Other)', state: 4, error: raw }] }
+    }
+  })
+  const byPassword = new OpenList({ ...defaults().openlist, url: base, username: 'private-user', password: 'private-pass' })
+  await expect(byPassword.list('/')).rejects.toThrow('OpenList 登录失败：账号被锁定')
+  loginFails = false
+  const lookups = await Promise.allSettled([byPassword.list('/'), byPassword.list('/other')])
+  expect(lookups[0]).toMatchObject({ reason: { message: expect.stringContaining('读取目录权限不足：目录受保护') } })
+  expect(JSON.stringify(lookups)).not.toContain('session-secret')
+  expect(calls.filter(({ url }) => url.pathname === '/api/auth/login')).toHaveLength(2)
+  const open = new OpenList({ ...defaults().openlist, url: base, token: 'private-token' })
+  const verify = async (job: Promise<unknown>, stage: string) => {
+    const result = await job.catch((error: Error) => error.message)
+    expect(result).toContain(stage + '：远端拒绝，空间不足。')
+    for (const secret of ['nas.test', 'temporary-token', 'hello world', 'private-token', 'magnet:?', '/private/server.go'])
+      expect(result).not.toContain(secret)
+    expect(String(result).length).toBeLessThanOrEqual(250)
+  }
+  await verify(open.start({ ...task, openlistTool: 'GuangYaPan' }), '提交离线下载失败')
+  expect(submits).toBe(1)
+  await verify(open.check('tid', task), '下载失败或已取消')
+  state = 2
+  await verify(open.check('tid', task), '上传失败')
+})
+
+it('OpenList 保留与用户名拼写重叠的正常词，隐藏短凭据、已轮换会话及字段值', async () => {
+  let logins = 0
+  const raw = 'Contact an administrator. 用户ADMIN无权限 admin; x!xx xq7x xr8x xz9x ' +
+    'session_id=field-session passcode="quoted \\"value\\" remains" ' +
+    'password=%22mixed field" token%3D%22encoded%20value%22 ' +
+    'https://nas.test/private%20location?token=link-value Cookie: other-cookie'
+  const { base } = await mock(({ url, headers }) => {
+    if (url.pathname === '/api/auth/login') return { code: 200, data: { token: ++logins === 1 ? 'r8' : 'z9' } }
+    if (headers.authorization === 'r8') return { code: 401 }
+    return { code: 403, message: raw }
+  })
+  const config = { ...defaults().openlist, url: base, username: 'admin', password: '!x' }
+  const message = async (client: OpenList) => await client.list('/').then(() => '', (error: Error) => error.message)
+  const byToken = await message(new OpenList({ ...config, token: 'q7' }))
+  const bySession = await message(new OpenList(config))
+  for (const reason of [byToken, bySession]) {
+    expect(reason).toContain('Contact an administrator. 用户[已隐藏]无权限 [已隐藏]; x[已隐藏]x')
+    expect(reason).not.toMatch(/!x|field-session|quoted|remains|mixed|encoded|nas\.test|location|link-value|other-cookie/)
+  }
+  expect(byToken).not.toContain('q7')
+  expect(bySession).not.toMatch(/r8|z9/)
+  expect(logins).toBe(2)
 })
 
 it('夸克兼容空目录和异常列表，非法任务状态不再轮询', async () => {

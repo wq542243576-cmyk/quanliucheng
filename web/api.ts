@@ -1,8 +1,9 @@
-import type { SearchKind, SearchResponse, Sort } from '../shared/types.js'
+import type { SearchResponse } from '../shared/types.js'
 
-export async function api<T>(path: string, method = 'GET', payload: unknown = {}): Promise<T> {
+export async function api<T>(path: string, method = 'GET', payload: unknown = {}, signal?: AbortSignal): Promise<T> {
   const res = await fetch('/api/' + path, {
     method,
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: method === 'GET' ? undefined : JSON.stringify(payload),
   })
@@ -11,14 +12,11 @@ export async function api<T>(path: string, method = 'GET', payload: unknown = {}
   if (!res.ok) throw new Error(data.error || '请求失败')
   return data
 }
-export function searchResources(options: {
-  query: string
-  type: SearchKind
-  platform?: string
-  sort: Sort
-  refresh?: boolean
-}) {
-  return api<SearchResponse>('search', 'POST', options)
+export function searchResources(query: string, refresh: boolean, signal: AbortSignal) {
+  return api<SearchResponse>('search', 'POST', { query, refresh }, signal)
+}
+export function openListTools(path: string, signal?: AbortSignal) {
+  return api<string[]>('openlist/tools?' + new URLSearchParams({ path }), 'GET', undefined, signal)
 }
 export function bytes(n?: number) {
   if (!n || n < 0) return ''

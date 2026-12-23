@@ -23,11 +23,13 @@ function parse<T>(schema: v.GenericSchema<unknown, T>, input: unknown): T {
   return result.output
 }
 const pathSchema = v.pipe(string(2048), v.startsWith('/'))
+const openlistTool = v.optional(string(80))
 const transfer = v.object({
   url: string(8192),
   title: v.optional(string(300), ''),
   code: v.optional(string(32)),
   channel: v.picklist(Object.keys(channels) as Channel[]),
+  openlistTool,
   target: v.optional(string(2048), ''),
   refreshPath: v.optional(pathSchema, '/'),
   refresh: v.optional(v.boolean(), false),
@@ -157,25 +159,26 @@ export async function createApp(options: { dir?: string; interval?: number; pass
     res.json({ ok: true })
   })
   api.get('/openlist/list', async (req, res) => {
-    res.json(
-      await manager.services.openlist.list(
-        parse(pathSchema, req.query.path || '/'),
-        req.query.refresh === 'true'
-      )
-    )
+    const path = parse(pathSchema, req.query.path || '/')
+    const refresh = req.query.refresh === 'true'
+    const openlist = manager.services.openlist
+    res.json(req.query.details === 'true' ? await openlist.listDetails(path, refresh) : await openlist.list(path, refresh))
   })
   api.post('/openlist/mkdir', async (req, res) => {
     await manager.services.openlist.mkdir(parse(pathSchema, req.body?.path))
     res.json({ ok: true })
   })
-  api.get('/openlist/tools', async (_req, res) => res.json(await manager.services.openlist.tools()))
+  api.get('/openlist/tools', async (req, res) => {
+    const path = req.query.path === undefined ? undefined : parse(pathSchema, req.query.path)
+    res.json(await manager.services.openlist.tools(path))
+  })
   api.get('/quark/folders', async (req, res) =>
     res.json(await manager.services.quark.folders(parse(string(256), req.query.id || '0')))
   )
   api.get('/tasks', (_req, res) => res.json(store.tasks.value))
   api.post('/tasks', async (req, res) => res.status(201).json(await manager.add(parse(transfer, req.body))))
   api.post('/tasks/:id/retry', async (req, res) => {
-    await manager.retry(req.params.id)
+    await manager.retry(req.params.id, parse(openlistTool, req.body?.openlistTool))
     res.json({ ok: true })
   })
   api.delete('/tasks/completed', async (_req, res) => {

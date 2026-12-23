@@ -7,44 +7,31 @@ import {
   type Channel,
   type AppSettings,
   type SearchResult,
-  type OpenListEntry,
 } from '../shared/types.js'
 import { api, copy, type Notify } from './api.js'
+import { OpenListTool, useOpenListTarget } from './OpenListTool.js'
 
 function Directory({
   path,
   onSelect,
   favorites,
+  lookup,
+  showListingError = true,
 }: {
   path: string
   onSelect: (p: string) => void
   favorites: string[]
+  lookup: ReturnType<typeof useOpenListTarget>
+  showListingError?: boolean
 }) {
-  const [folders, setFolders] = useState<OpenListEntry[]>()
   const [newFolder, setNewFolder] = useState(false)
   const [name, setName] = useState('')
   const [error, setError] = useState('')
-  const [version, refresh] = useState(0)
+  const [creating, setCreating] = useState(false)
+  const { directory, reload } = lookup
+  const folders = directory?.data?.entries.filter((entry) => entry.is_dir)
   const crumbs = path.split('/').filter(Boolean)
   const child = (value: string) => path.replace(/\/$/, '') + '/' + value
-  useEffect(() => {
-    let live = true
-    setFolders(undefined)
-    setError('')
-    const t = setTimeout(() => {
-      api<OpenListEntry[]>('openlist/list?path=' + encodeURIComponent(path) + '&refresh=' + (version > 0))
-        .then((list) => {
-          if (live) setFolders(list.filter((f) => f.is_dir))
-        })
-        .catch((e) => {
-          if (live) setError(e.message)
-        })
-    }, 200)
-    return () => {
-      live = false
-      clearTimeout(t)
-    }
-  }, [path, version])
   return (
     <div className="browser stack">
       {!!favorites.length && (
@@ -67,7 +54,7 @@ function Directory({
             </span>
           ))}
         </div>
-        <button className="icon" aria-label="新建文件夹" onClick={() => setNewFolder(!newFolder)}>
+        <button className="icon" aria-label="新建文件夹" disabled={directory?.data?.write === false} onClick={() => setNewFolder(!newFolder)}>
           <FolderPlus />
         </button>
       </div>
@@ -75,15 +62,19 @@ function Directory({
         <div className="row">
           <input placeholder="文件夹名称" value={name} onChange={(e) => setName(e.target.value)} />
           <button
-            disabled={!name.trim() || /[\\/]/.test(name) || /^\.+$/.test(name.trim())}
+            disabled={creating || directory?.data?.write === false || !name.trim() || /[\\/]/.test(name) || /^\.+$/.test(name.trim())}
             onClick={async () => {
+              setError('')
+              setCreating(true)
               try {
                 await api('openlist/mkdir', 'POST', { path: child(name.trim()) })
                 setName('')
                 setNewFolder(false)
-                refresh(version + 1)
+                reload(true)
               } catch (e) {
                 setError((e as Error).message)
+              } finally {
+                setCreating(false)
               }
             }}
           >
@@ -93,6 +84,8 @@ function Directory({
       )}
       {error ? (
         <small className="bad">{error}</small>
+      ) : directory?.error ? (
+        showListingError && <small className="bad">{directory.error}</small>
       ) : !folders ? (
         <small>正在读取目录…</small>
       ) : !folders.length ? (
@@ -178,7 +171,16 @@ export function ActionModal({
     }
   }, [raw])
   const viaOpenList = channel === 'openlist'
+  const openListPath = target || settings.openlist.path
+  const lookup = useOpenListTarget(
+    viaOpenList && configured(settings, 'openlist') ? openListPath : undefined,
+    settings.openlist.tool
+  )
+  const refreshDirectory = useOpenListTarget(
+    channel && !viaOpenList && refresh && configured(settings, channel) ? path : undefined
+  )
   async function submit() {
+    if (busy || (viaOpenList && !lookup.tool)) return
     setBusy(true)
     setError('')
     try {
@@ -188,7 +190,8 @@ export function ActionModal({
         code,
         channel,
         target,
-        refreshPath: viaOpenList ? target || settings.openlist.path : path,
+        openlistTool: viaOpenList ? lookup.tool : undefined,
+        refreshPath: viaOpenList ? openListPath : path,
         refresh,
         scan,
       })
@@ -200,139 +203,150 @@ export function ActionModal({
     }
   }
   return (
-    <dialog className="card stack" ref={dialog} onCancel={close} aria-label="添加任务">
-      <div className="between">
+    <dialog className="card transferDialog" ref={dialog} onCancel={close} aria-label="添加任务">
+      <div className="between transferDialogTitle">
         <h2>{!initial ? '粘贴链接直存' : item?.type === 'magnet' ? '一键下载' : '一键转存'}</h2>
         <button className="icon" aria-label="关闭" onClick={close}>
           <X />
         </button>
       </div>
-      {!initial && (
-        <textarea
-          autoFocus
-          placeholder="粘贴网盘链接和提取码，或 magnet:?xt=…"
-          value={raw}
-          onChange={(e) => {
-            setRaw(e.target.value)
-            setError('')
-            setItem(null)
-            setChannel(undefined)
-          }}
-        />
-      )}
-      {item && (
-        <>
-          <div className="summary">
-            <strong>{platforms[item.platform]}</strong> · {item.title}
-          </div>
-          {item.type === 'drive' && (
-            <label>
-              提取码
-              <input
-                placeholder="无需提取码可留空"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-              />
-            </label>
-          )}
-          {!choices.length ? (
-            <>
-              <p>该平台暂不支持直存，可复制分享信息在网盘中打开。</p>
-              <button
-                onClick={async () => {
-                  close()
-                  await copy(item.url + (code ? ' 提取码 ' + code : ''), notify)
-                }}
-              >
-                <Copy />
-                复制分享信息
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="stack tight">
-                执行通道
-                <div className="choices">
-                  {choices.map((c) => (
-                    <button className={channel === c ? 'chosen' : ''} key={c} onClick={() => choose(c)}>
-                      {channels[c]} <small>{configured(settings, c) ? '已配置' : '未配置'}</small>
-                    </button>
-                  ))}
+      <div className="stack transferDialogBody">
+        {!initial && (
+          <textarea
+            autoFocus
+            placeholder="粘贴网盘链接和提取码，或 magnet:?xt=…"
+            value={raw}
+            onChange={(e) => {
+              setRaw(e.target.value)
+              setError('')
+              setItem(null)
+              setChannel(undefined)
+            }}
+          />
+        )}
+        {item && (
+          <>
+            <div className="summary">
+              <strong>{platforms[item.platform]}</strong> · {item.title}
+            </div>
+            {item.type === 'drive' && (
+              <label>
+                提取码
+                <input
+                  placeholder="无需提取码可留空"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+              </label>
+            )}
+            {!choices.length ? (
+              <>
+                <p>该平台暂不支持直存，可复制分享信息在网盘中打开。</p>
+                <button
+                  onClick={async () => {
+                    close()
+                    await copy(item.url + (code ? ' 提取码 ' + code : ''), notify)
+                  }}
+                >
+                  <Copy />
+                  复制分享信息
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="stack tight">
+                  执行通道
+                  <div className="choices">
+                    {choices.map((c) => (
+                      <button className={channel === c ? 'chosen' : ''} key={c} disabled={busy} onClick={() => choose(c)}>
+                        {channels[c]} <small>{configured(settings, c) ? '已配置' : '未配置'}</small>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-              {channel &&
-                (configured(settings, channel) ? (
-                  <>
-                    <label>
-                      {viaOpenList
-                        ? 'OpenList 目标目录'
-                        : channel === 'aria2' || channel === 'qbittorrent'
-                          ? '下载器保存路径'
-                          : '网盘目标文件夹 ID'}
-                      <input
-                        value={target}
-                        placeholder="留空使用服务默认目录"
-                        onChange={(e) => setTarget(e.target.value)}
-                      />
-                    </label>
-                    {viaOpenList && target.startsWith('/') && (
-                      <Directory
-                        path={target}
-                        onSelect={setTarget}
-                        favorites={settings.openlist.favorites}
-                      />
-                    )}
-                    <label className="row">
-                      <input
-                        type="checkbox"
-                        checked={refresh}
-                        disabled={!configured(settings, 'openlist')}
-                        onChange={(e) => setRefresh(e.target.checked)}
-                      />
-                      完成后刷新 OpenList 目录
-                    </label>
-                    {!viaOpenList && refresh && (
-                      <>
-                        <label>
-                          对应的 OpenList 挂载路径
-                          <input value={path} onChange={(e) => setPath(e.target.value)} />
-                        </label>
-                        {path.startsWith('/') && (
-                          <Directory path={path} onSelect={setPath} favorites={settings.openlist.favorites} />
-                        )}
-                      </>
-                    )}
-                    <label className="row">
-                      <input
-                        type="checkbox"
-                        checked={scan}
-                        disabled={!configured(settings, 'jellyfin')}
-                        onChange={(e) => setScan(e.target.checked)}
-                      />
-                      触发 Jellyfin 媒体库扫描
-                    </label>
-                    <button className="primary" disabled={busy} onClick={submit}>
-                      {busy ? (
-                        '正在提交…'
-                      ) : (
+                {channel &&
+                  (configured(settings, channel) ? (
+                    <>
+                      <label>
+                        {viaOpenList
+                          ? 'OpenList 目标目录'
+                          : channel === 'aria2' || channel === 'qbittorrent'
+                            ? '下载器保存路径'
+                            : '网盘目标文件夹 ID'}
+                        <input
+                          value={target}
+                          disabled={busy}
+                          placeholder="留空使用服务默认目录"
+                          onChange={(e) => setTarget(e.target.value)}
+                        />
+                      </label>
+                      {viaOpenList && (
                         <>
-                          <CloudUpload />
-                          {item.type === 'magnet' ? '确认下载' : '确认转存'}
+                          {openListPath.startsWith('/') && (
+                            <Directory
+                              key={openListPath}
+                              path={openListPath}
+                              onSelect={(p) => { if (!busy) setTarget(p) }}
+                              favorites={settings.openlist.favorites}
+                              lookup={lookup}
+                              showListingError={false}
+                            />
+                          )}
+                          <OpenListTool lookup={lookup} />
                         </>
                       )}
+                      <label className="row">
+                        <input
+                          type="checkbox"
+                          checked={refresh}
+                          disabled={!configured(settings, 'openlist')}
+                          onChange={(e) => setRefresh(e.target.checked)}
+                        />
+                        完成后刷新 OpenList 目录
+                      </label>
+                      {!viaOpenList && refresh && (
+                        <>
+                          <label>
+                            对应的 OpenList 挂载路径
+                            <input value={path} onChange={(e) => setPath(e.target.value)} />
+                          </label>
+                          {path.startsWith('/') && (
+                            <Directory key={path} path={path} onSelect={setPath} favorites={settings.openlist.favorites} lookup={refreshDirectory} />
+                          )}
+                        </>
+                      )}
+                      <label className="row">
+                        <input
+                          type="checkbox"
+                          checked={scan}
+                          disabled={!configured(settings, 'jellyfin')}
+                          onChange={(e) => setScan(e.target.checked)}
+                        />
+                        触发 Jellyfin 媒体库扫描
+                      </label>
+                      <button className="primary" disabled={busy || (viaOpenList && !lookup.tool)} onClick={submit}>
+                        {busy ? (
+                          '正在提交…'
+                        ) : (
+                          <>
+                            <CloudUpload />
+                            {item.type === 'magnet' ? '确认下载' : '确认转存'}
+                          </>
+                        )}
+                      </button>
+                    </>
+                  ) : (
+                    <button onClick={configure}>
+                      前往设置配置通道
+                      <ArrowRight />
                     </button>
-                  </>
-                ) : (
-                  <button onClick={configure}>
-                    前往设置配置通道
-                    <ArrowRight />
-                  </button>
-                ))}
-            </>
-          )}
-        </>
-      )}
-      {error && <div className="warning">{error}</div>}
+                  ))}
+              </>
+            )}
+          </>
+        )}
+        {error && <div className="warning">{error}</div>}
+      </div>
     </dialog>
   )
 }

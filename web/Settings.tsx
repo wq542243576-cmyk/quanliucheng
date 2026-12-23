@@ -23,7 +23,7 @@ import {
   type Health,
   type SearchSourceConfig,
 } from '../shared/types.js'
-import { api, type Notify } from './api.js'
+import { api, openListTools, type Notify } from './api.js'
 
 const sections = [
   { name: '媒体联动', icon: Network },
@@ -281,8 +281,10 @@ export function Settings({
   const [group, setGroup] = useState(0)
   const [favorite, setFavorite] = useState('')
   const [busy, setBusy] = useState(false)
-  const [tools, setTools] = useState<string[]>([])
+  const [checkedTools, setCheckedTools] = useState<{ config: AppSettings['openlist']; names: string[] }>()
   const { openlist, search } = draft
+  const tools = checkedTools?.config === data.openlist && openlist.path === data.openlist.path
+    ? checkedTools.names : []
   const update = (name: Integration | 'search', patch: object) =>
     setDraft({ ...draft, [name]: { ...draft[name], ...patch } })
   const favorites = (items: string[]) => update('openlist', { favorites: items })
@@ -324,11 +326,12 @@ export function Settings({
     if (timeoutMs === undefined) return
     if (name && draft !== data) return notify('请先保存设置再测试', true)
     setBusy(true)
+    if (name === 'openlist') setCheckedTools(undefined)
     try {
       if (name) {
         await api('test/' + name, 'POST')
+        if (name === 'openlist') setCheckedTools({ config: data.openlist, names: await openListTools(data.openlist.path) })
         notify('连接成功')
-        if (name === 'openlist') setTools(await api<string[]>('openlist/tools'))
       } else {
         const saved = await api<AppSettings>('settings', 'PUT', {
           ...draft,

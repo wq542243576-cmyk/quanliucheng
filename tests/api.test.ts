@@ -163,6 +163,157 @@ it('鉴权、脱敏回填、搜索、建任务、失败重试、联动、清理�
     await service.close()
   }
 })
+it('OpenList 目录和工具 API 兼容旧调用，创建及旧任务重试使用经过校验的工具', async () => {
+  const target = '/光鸭/电影'
+  const entries = [{ name: '子目录', is_dir: true, size: 0 }]
+  const { base, calls } = await mock(({ url, body }) => {
+    switch (url.pathname) {
+      case '/api/fs/list':
+        return { code: 200, data: body.path === target
+          ? { content: entries, provider: 'GuangYaPan', write: true }
+          : body.path === '/只读' ? { content: entries, provider: 'Local', write: false } : { content: entries } }
+      case '/api/public/offline_download_tools':
+        return { code: 200, data: url.searchParams.get('path') === target
+          ? ['aria2', { name: 'GuangYaPan' }, 'SimpleHttp']
+          : ['aria2'] }
+      case '/api/fs/add_offline_download':
+        return { code: 200, data: { tasks: [{ id: 'remote' }] } }
+      case '/api/task/offline_download/info':
+        return { code: 200, data: { state: 2 } }
+    }
+  })
+  const service = await createApp({ dir: await directory(), password: '', interval: 10 })
+  const server = service.app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Missing server port')
+  const port = address.port
+  async function call(path: string, method = 'GET', body?: unknown, code = 200) {
+    const response = await fetch('http://127.0.0.1:' + port + '/api/' + path, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+    })
+    const result = await response.json()
+    expect(response.status, JSON.stringify(result)).toBe(code)
+    return result
+  }
+  try {
+    await call('settings', 'PUT', { openlist: { url: base, token: 'test-token', path: target } })
+    const path = new URLSearchParams({ path: target })
+    expect(await call('openlist/list?' + path)).toEqual(entries)
+    expect(await call('openlist/list?details=true&' + path)).toEqual({ entries, provider: 'GuangYaPan', write: true })
+    expect(await call('openlist/list?details=true&' + new URLSearchParams({ path: '/只读' })))
+      .toEqual({ entries, provider: 'Local', write: false })
+    expect(await call('openlist/list?details=true')).toEqual({ entries, provider: null, write: null })
+    expect(await call('openlist/tools')).toEqual(['aria2'])
+    expect(await call('openlist/tools?' + path)).toEqual(['aria2', 'GuangYaPan', 'SimpleHttp'])
+    expect(calls.filter((c) => c.url.pathname.endsWith('offline_download_tools')).map((c) => c.url.searchParams.get('path')))
+      .toEqual([null, target])
+    await call('openlist/tools?path=relative', 'GET', undefined, 400)
+    const input = { ...task, target, refresh: false, scan: false }
+    for (const tool of ['SimpleHttp', 'Unavailable', 'aria2\n', '']) {
+      await call('tasks', 'POST', { ...input, openlistTool: tool }, 400)
+    }
+    await service.store.tasks.update((old) => [
+      { ...input, id: 'old', status: 'failed', createdAt: 1, progress: 0, effects: {} },
+      ...old,
+    ])
+    await call('tasks/old/retry', 'POST', { openlistTool: 'aria2' })
+    await vi.waitFor(() => expect(service.store.tasks.value.find((t) => t.id === 'old')).toMatchObject({
+      status: 'completed', target, openlistTool: 'aria2',
+    }))
+    const created = await call('tasks', 'POST', { ...input, openlistTool: 'GuangYaPan' }, 201)
+    expect(created.openlistTool).toBe('GuangYaPan')
+    await vi.waitFor(() => expect(service.store.tasks.value.find((t) => t.id === created.id)?.status).toBe('completed'))
+    expect(calls.filter((c) => c.url.pathname.endsWith('add_offline_download')).map((c) => c.body))
+      .toMatchObject([{ path: target, tool: 'aria2' }, { path: target, tool: 'GuangYaPan' }])
+  } finally {
+    await service.close()
+    await new Promise<void>((resolve, reject) => server.close((e) => e ? reject(e) : resolve()))
+  }
+})
+
+it('OpenList 两次重试同时通过工具校验时，仅一个请求排队并提交一次', async () => {
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  const { base, calls } = await mock(async ({ url }) => {
+    if (url.pathname.endsWith('/offline_download_tools')) {
+      await held
+      return { code: 200, data: ['GuangYaPan'] }
+    }
+    if (url.pathname.endsWith('/add_offline_download')) return { code: 200, data: { id: 'remote' } }
+    if (url.pathname.endsWith('/info')) return { code: 200, data: { state: 2 } }
+  })
+  const store = await openStore(await directory(), '')
+  await store.settings.update((old) => merge(old, { openlist: { url: base, token: 'test' } }))
+  await store.tasks.update(() => [{
+    ...task, refresh: false, scan: false, id: 'old', status: 'failed', createdAt: 1, progress: 0, effects: {},
+  }])
+  const manager = new TaskManager(store, 10)
+  const attempts = Promise.allSettled([manager.retry('old', 'GuangYaPan'), manager.retry('old', 'GuangYaPan')])
+  try {
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    release()
+    const settled = await attempts
+    expect(settled.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(settled.find((result) => result.status === 'rejected')).toMatchObject({
+      reason: { message: '只能重试失败任务' },
+    })
+    await vi.waitFor(() => expect(store.tasks.value[0]).toMatchObject({
+      status: 'completed', openlistTool: 'GuangYaPan',
+    }))
+    expect(calls.filter(({ url }) => url.pathname.endsWith('/add_offline_download')).map(({ body }) => body))
+      .toMatchObject([{ tool: 'GuangYaPan' }])
+  } finally {
+    release()
+    await attempts
+    await manager.close()
+  }
+})
+
+it.each(['deleted', 'completed', 'failed again'] as const)('OpenList 工具校验期间任务变更为 %s 时拒绝旧重试', async (change) => {
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  const { base, calls } = await mock(async ({ url }) => {
+    if (url.pathname.endsWith('/offline_download_tools')) {
+      await held
+      return { code: 200, data: ['GuangYaPan'] }
+    }
+    if (url.pathname.endsWith('/add_offline_download')) return { code: 200, data: { id: 'new-attempt' } }
+    if (url.pathname.endsWith('/info')) return { code: 200, data: { state: 7 } }
+  })
+  const store = await openStore(await directory(), '')
+  await store.settings.update((old) => merge(old, { openlist: { url: base, token: 'test' } }))
+  const original: TaskRecord = {
+    ...task, id: 'old', status: 'failed', createdAt: 1, progress: 0, effects: {},
+  }
+  await store.tasks.update(() => [original])
+  const manager = new TaskManager(store, 10)
+  const stale = Promise.allSettled([manager.retry(original.id, 'GuangYaPan')])
+  try {
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    if (change === 'deleted') {
+      await manager.remove(original.id)
+    } else if (change === 'completed') {
+      await store.tasks.update(() => [{ ...original, status: 'completed' }])
+    } else {
+      await manager.retry(original.id)
+      await vi.waitFor(() => expect(store.tasks.value[0]).toMatchObject({ status: 'failed', remoteId: 'new-attempt' }))
+    }
+    const current = store.tasks.value
+    release()
+    expect(await stale).toMatchObject([{ status: 'rejected', reason: { message: '只能重试失败任务' } }])
+    expect(store.tasks.value).toBe(current)
+    expect(calls.filter(({ url }) => url.pathname.endsWith('/add_offline_download')))
+      .toHaveLength(change === 'failed again' ? 1 : 0)
+  } finally {
+    release()
+    await stale
+    await manager.close()
+  }
+})
+
 it('重启只跟踪已有远端任务，刷新失败时仍记录扫描结果，空闲后停止', async () => {
   const { base, calls } = await mock(({ url }) => {
     if (url.pathname === '/api/task/offline_download/info') return { code: 200, data: { state: 2 } }

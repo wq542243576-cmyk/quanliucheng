@@ -50,9 +50,10 @@ export function magnet(hash: string, title: string) {
   return 'magnet:?xt=urn:btih:' + hash + '&' + params
 }
 type Meta = Partial<Pick<SearchResult, 'title' | 'time' | 'size' | 'code' | 'seeders' | 'source'>>
+export type LinkFilter = (platform: Platform, key: string) => boolean
 const codePattern = /(?:提取码|访问码|密码|口令|提取密码|pwd|passcode)[\s:=：]*([a-z0-9]{3,12})/i
 const linkPattern = /(?:https?:\/\/|magnet:\?)[^\s<>"'，。；、【】（）：\u4e00-\u9fff]+/gi
-export function parseLinks(input: string, meta: Meta = {}): SearchResult[] {
+export function parseLinks(input: string, meta: Meta = {}, include?: LinkFilter): SearchResult[] {
   const text = input.replaceAll('&amp;', '&').replaceAll('\\/', '/')
   const links: RegExpMatchArray[] = []
   for (const m of text.matchAll(linkPattern)) {
@@ -60,6 +61,7 @@ export function parseLinks(input: string, meta: Meta = {}): SearchResult[] {
     if (links.length >= 101) break
   }
   const out: SearchResult[] = []
+  let valid = 0
   for (const [index, match] of links.slice(0, 100).entries()) {
     const raw = match[0].replace(/[.,;)\]}]+$/, '')
     if (raw.length > 8192) continue
@@ -70,6 +72,29 @@ export function parseLinks(input: string, meta: Meta = {}): SearchResult[] {
       continue
     }
     const query = link.searchParams
+    let resource: Pick<SearchResult, 'type' | 'platform' | 'key' | 'infoHash' | 'shareId'>
+    if (link.protocol === 'magnet:') {
+      const xt = query.getAll('xt').find((v) => /^urn:btih:/i.test(v))
+      const infoHash = normalizeHash(xt?.slice(9) || '')
+      if (!infoHash) continue
+      resource = { type: 'magnet', platform: 'magnet', infoHash, key: 'magnet:' + infoHash }
+    } else {
+      if (link.username || link.password || link.port) continue
+      const site = sites.find(([, host]) => host.test(link.hostname))
+      if (!site) continue
+      const [platform, , path] = site
+      let shareId = link.pathname.match(path)?.[1]
+      if (platform === 'tianyi' && !shareId) shareId = query.get('code') || ''
+      if (platform === 'baidu' && !shareId) {
+        const surl = query.get('surl')
+        if (surl) shareId = surl.startsWith('1') ? surl : '1' + surl
+      }
+      if (!shareId || !/^[\w-]+$/.test(shareId)) continue
+      resource = { type: 'drive', platform, shareId, key: platform + ':' + shareId }
+    }
+    valid++
+    if (include && !include(resource.platform, resource.key)) continue
+
     const end = match.index! + match[0].length
     const next = links[index + 1]?.index
     const snippet = text.slice(end, Math.min(next ?? Infinity, end + 100))
@@ -89,24 +114,10 @@ export function parseLinks(input: string, meta: Meta = {}): SearchResult[] {
       time: meta.time,
       tags: qualities.filter(([re]) => re.test(details)).map(([, label]) => label),
     }
-    if (link.protocol === 'magnet:') {
-      const xt = query.getAll('xt').find((v) => /^urn:btih:/i.test(v))
-      const infoHash = normalizeHash(xt?.slice(9) || '')
-      if (infoHash)
-        out.push({ ...base, type: 'magnet', platform: 'magnet', infoHash, key: 'magnet:' + infoHash })
+    if (resource.type === 'magnet') {
+      out.push({ ...base, ...resource })
       continue
     }
-    if (link.username || link.password || link.port) continue
-    const site = sites.find(([, host]) => host.test(link.hostname))
-    if (!site) continue
-    const [platform, , path] = site
-    let shareId = link.pathname.match(path)?.[1]
-    if (platform === 'tianyi' && !shareId) shareId = query.get('code') || ''
-    if (platform === 'baidu' && !shareId) {
-      const surl = query.get('surl')
-      if (surl) shareId = surl.startsWith('1') ? surl : '1' + surl
-    }
-    if (!shareId || !/^[\w-]+$/.test(shareId)) continue
     // A code on the next link's line belongs to that link. Don't reuse an inline suffix twice.
     const newline = snippet.lastIndexOf('\n')
     const suffix = next === end + snippet.length && newline >= 0 ? snippet.slice(0, newline) : snippet
@@ -121,14 +132,11 @@ export function parseLinks(input: string, meta: Meta = {}): SearchResult[] {
       label?.match(codePattern)?.[1]
     out.push({
       ...base,
-      type: 'drive',
-      platform,
-      shareId,
+      ...resource,
       code: code?.slice(0, 32),
-      key: platform + ':' + shareId,
     })
   }
-  if (out.length === 1 && out[0].type === 'drive' && !out[0].code) {
+  if (valid === 1 && out[0]?.type === 'drive' && !out[0].code) {
     // Ignore unrelated URLs (including their query parameters) when looking for a standalone code.
     const plain = text.replace(linkPattern, ' ')
     out[0].code = plain.match(codePattern)?.[1]

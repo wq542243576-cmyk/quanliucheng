@@ -1,19 +1,73 @@
-import { useState } from 'react'
-import { ListChecks, Trash2, RotateCw, Check, CircleAlert } from 'lucide-react'
-import { type TaskRecord, channels } from '../shared/types.js'
+import { useEffect, useRef, useState } from 'react'
+import { ListChecks, Trash2, RotateCw, Check, CircleAlert, X } from 'lucide-react'
+import { type AppSettings, type TaskRecord, channels, configured } from '../shared/types.js'
 import { api, type Notify } from './api.js'
+import { OpenListTool, useOpenListTarget } from './OpenListTool.js'
 
 const labels = { all: '全部', running: '进行中', completed: '已完成', failed: '失败', queued: '排队中' }
+
+function OpenListRetry({
+  task, settings, close, success,
+}: {
+  task: TaskRecord
+  settings: AppSettings
+  close: () => void
+  success: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const target = task.target || settings.openlist.path
+  const connected = configured(settings, 'openlist')
+  const lookup = useOpenListTarget(connected ? target : undefined, settings.openlist.tool)
+  useEffect(() => {
+    const element = dialog.current!
+    element.showModal()
+    return () => element.close()
+  }, [])
+  async function retry() {
+    if (busy || !lookup.tool) return
+    setBusy(true)
+    setError('')
+    try {
+      await api('tasks/' + encodeURIComponent(task.id) + '/retry', 'POST', { openlistTool: lookup.tool })
+      success()
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <dialog className="card transferDialog" ref={dialog} onCancel={close} aria-label="重试 OpenList 下载">
+      <div className="between transferDialogTitle">
+        <h2>重试 OpenList 下载</h2>
+        <button type="button" className="icon" aria-label="关闭" onClick={close}><X /></button>
+      </div>
+      <div className="stack transferDialogBody">
+        <div className="summary"><strong>{task.title}</strong> · {target}</div>
+        {connected ? <OpenListTool lookup={lookup} /> : <div className="warning">请先配置 OpenList 执行通道</div>}
+        {error && <div role="alert" className="warning">{error}</div>}
+        <button type="button" className="primary" disabled={busy || !lookup.tool} onClick={retry}>
+          {busy ? '正在提交…' : '确认重试'}
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 export function Tasks({
   tasks,
+  settings,
   notify,
   refresh,
 }: {
   tasks: TaskRecord[]
+  settings: AppSettings
   notify: Notify
   refresh: () => void
 }) {
   const [filter, setFilter] = useState('all')
+  const [retryTask, setRetryTask] = useState<TaskRecord>()
   const visible = tasks.filter(
     (t) => filter === 'all' || filter === t.status || (filter === 'running' && t.status === 'queued')
   )
@@ -70,6 +124,7 @@ export function Tasks({
               <div>
                 {channels[t.channel]} → {t.target || '默认目录'}
               </div>
+              {t.channel === 'openlist' && t.openlistTool && <small>离线下载工具 {t.openlistTool}</small>}
               <small>{new Date(t.createdAt).toLocaleString()}</small>
               <div className="badges">
                 {Object.entries(t.effects).map(([key, msg]) => (
@@ -83,7 +138,7 @@ export function Tasks({
             </div>
             <div className="row">
               {t.status === 'failed' && (
-                <button onClick={() => action(t.id + '/retry', true)}>
+                <button onClick={() => t.channel === 'openlist' ? setRetryTask(t) : action(t.id + '/retry', true)}>
                   <RotateCw />
                   重试
                 </button>
@@ -101,6 +156,12 @@ export function Tasks({
           )}
         </article>
       ))}
+      {retryTask && (
+        <OpenListRetry task={retryTask} settings={settings} close={() => setRetryTask(undefined)} success={() => {
+          setRetryTask(undefined)
+          refresh()
+        }} />
+      )}
     </div>
   )
 }
