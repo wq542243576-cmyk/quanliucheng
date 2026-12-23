@@ -95,8 +95,11 @@ export function Guide() {
         <h2 className="row"><Radio />让搜索源更全、更稳</h2>
         <p>旧版可在「资源搜索」点「一键添加并保存」，或到「系统设置 → 搜索源」补充推荐搜索源。搜索词会发送给启用的来源，仅启用自己信任的服务。</p>
         <dl>
-          <dt>默认来源</dt>
-          <dd>PanSou 聚合网盘和磁力，Bitsearch、Knaben 搜磁力，APIBay 适合英文片名。ACGNX、ACG.RIP、Kisssub 补充动漫磁力或网盘分享。还可按网络情况开启 Nyaa 和 YTS。</dd>
+          <dt>默认启用 13 个来源</dt>
+          <dd>PanSou 聚合网盘和磁力，Yuneu 云盘搜提供网盘分享。Bitsearch 最多搜索两页，去重后最多返回 40 条磁力。Knaben 支持中文，APIBay 适合英文片名。</dd>
+          <dd>AnimeGarden、Mikan 蜜柑、ACGNX、ACGNX 全球、ACG.RIP、Kisssub、Comicat 漫猫和 MioBT 补充动漫磁力或网盘分享。MioBT 使用 HTTP 明文传输搜索词和结果。</dd>
+          <dt>按需启用 3 个来源</dt>
+          <dd>可按网络情况开启 Nyaa 和 YTS，或配置 Torznab 接入自己的索引器。所有来源合计最多 48 个，包含已停用的来源。</dd>
           <dt>自建 PanSou</dt>
           <dd>在服务器项目目录运行 <code>docker compose --profile pansou up -d --build</code>。启动后将「搜索源 → PanSou」地址改为 <code>http://pansou:8888/api/search</code>，保存并测试。私有服务仍需能访问上游站点。</dd>
           <dt>接入 Prowlarr 或 Jackett</dt>

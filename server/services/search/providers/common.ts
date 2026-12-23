@@ -57,7 +57,7 @@ export function extract(row: any, source: string, title?: string): SearchResult[
     source,
     title: label ? String(label) : undefined,
     code: String(row.password || row.pwd || row.code || row.extract_code || ''),
-    time: date(row.datetime || row.time || row.pubDate),
+    time: date(row.datetime || row.time || row.pubDate || row.times || row.createdAt || row.publishDate),
     size: sizeBytes(String(row.size)),
     seeders: Number(row.seeders) || undefined,
   })
@@ -86,6 +86,6 @@ export async function feed(xml: string) {
     description: xmlText(item.description),
     'content:encoded': xmlText(item['content:encoded']),
     content: xmlText(item.content),
-    pubDate: xmlText(item.pubDate),
+    pubDate: xmlText(item.pubDate) || xmlText(item.torrent?.pubDate),
   }))
 }

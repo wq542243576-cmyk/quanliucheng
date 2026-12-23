@@ -2,6 +2,7 @@ import { it, expect, vi } from 'vitest'
 import { Aggregator } from '../server/services/search/aggregator.js'
 import { defaults } from '../server/config/store.js'
 import { request } from '../server/utils/http.js'
+import { validate } from '../server/utils/security.js'
 import { mock, hash, magnet } from './mock.js'
 import { recommendedSearchUpdate, type SearchSourceConfig } from '../shared/types.js'
 
@@ -20,17 +21,20 @@ const source = (
 })
 const config = (sources: SearchSourceConfig[]) => ({ ...defaults().search, sources })
 
-it('首次配置启用七个来源，支持 PANSOU_URL', () => {
+it('首次配置启用十三个来源，三个按需开启，支持 PANSOU_URL', () => {
   vi.stubEnv('PANSOU_URL', 'http://pansou:8888/api/search')
   try {
     const { sources, timeoutMs } = defaults().search
     expect(timeoutMs).toBe(15000)
     expect(sources.filter((s) => s.enabled).map((s) => s.name)).toEqual([
-      'PanSou', 'Bitsearch', 'Knaben', 'ACGNX', 'ACG.RIP', 'Kisssub', 'APIBay',
+      'PanSou', 'Bitsearch', 'Knaben', 'ACGNX', 'ACG.RIP', 'Kisssub', 'Yuneu 云盘搜',
+      'AnimeGarden', 'Mikan 蜜柑', 'ACGNX 全球', 'Comicat 漫猫', 'MioBT', 'APIBay',
     ])
+    expect(sources.filter((s) => !s.enabled).map((s) => s.id)).toEqual(['nyaa', 'yts', 'torznab'])
     expect(sources[0].url).toBe('http://pansou:8888/api/search')
     expect(sources.find((s) => s.provider === 'bitsearch')?.url).toBe('https://bitsearch.to')
     expect(sources.find((s) => s.provider === 'knaben')?.url).toBe('https://api.knaben.org/v1')
+    expect(sources.find((s) => s.provider === 'animegarden')?.url).toBe('https://api.animes.garden/resources')
     expect(sources.find((s) => s.name === 'ACG.RIP')).toMatchObject({
       provider: 'custom', mode: 'rss', url: 'https://acg.rip/.xml?term={{query}}',
     })
@@ -46,12 +50,24 @@ it('推荐源合并保留停用项、镜像、同地址来源及较长超时，�
     { ...source('own', 'https://www.kisssub.org/rss-{{query}}.xml'), mode: 'rss' as const },
   ]
   const { missing, patch } = recommendedSearchUpdate({ sources, timeoutMs: '6000' })
-  expect(missing.map((s) => s.id)).toEqual(['knaben', 'acgnx'])
+  expect(missing.map((s) => s.id)).toEqual([
+    'knaben', 'acgnx', 'yuneu', 'animegarden', 'mikan', 'acgnx-global', 'comicat', 'miobt',
+  ])
   expect(patch).toEqual({ sources: [...sources, ...missing], timeoutMs: 15000 })
   expect(recommendedSearchUpdate({ ...patch, timeoutMs: 20000 })).toMatchObject({
     missing: [], patch: { sources: patch.sources, timeoutMs: 20000 },
   })
-  expect(recommendedSearchUpdate({ sources: Array(24).fill(sources[0]), timeoutMs: 1000 }).error).toContain('24')
+})
+
+it('推荐源补充和配置校验均允许 48 个来源，拒绝第 49 个', () => {
+  const settings = defaults()
+  const extra = Array.from({ length: 32 }, (_, i) => source('extra' + i, 'https://example.org/' + i))
+  settings.search.sources.push(...extra)
+  expect(recommendedSearchUpdate(settings.search).error).toBe('')
+  expect(validate(settings).search.sources).toHaveLength(48)
+  settings.search.sources.push(source('overflow', 'https://example.org/overflow'))
+  expect(recommendedSearchUpdate(settings.search).error).toContain('48')
+  expect(() => validate(settings)).toThrow('设置格式错误')
 })
 
 it('Bitsearch 按卡片解码实体和 dn，提取元数据并忽略重复按钮、无关标题与无效磁力', async () => {
@@ -81,25 +97,61 @@ it('Bitsearch 按卡片解码实体和 dn，提取元数据并忽略重复按钮
     { title: '剑来 第二季', seeders: 0, infoHash: 'b'.repeat(40) },
   ])
   expect((await agg.search('无匹配', cfg)).results).toEqual([])
+  expect(calls).toHaveLength(2)
+})
+
+function bitsearchCards(start: number, count = 20) {
+  return Array.from({ length: count }, (_, i) => {
+    const id = (start + i).toString(16).padStart(40, '0')
+    return `<div class="torrent-result-card"><h3>剑来 test ${start + i}</h3><a href="magnet:?xt=urn:btih:${id}"></a></div>`
+  }).join('')
+}
+
+it('Bitsearch 按原关键词拉取第二页，按 infoHash 去重后统计并保留前 40 条', async () => {
+  const { base, calls } = await mock(({ url }) =>
+    url.searchParams.get('page') === '2' ? bitsearchCards(19, 23) : bitsearchCards(1)
+  )
+  const result = await new Aggregator().search('剑来 & test', config([source('bit', base, 'bitsearch')]))
+  expect(calls.map((c) => Object.fromEntries(c.url.searchParams))).toEqual([
+    { q: '剑来 & test' }, { q: '剑来 & test', page: '2' },
+  ])
+  expect(result.sources[0]).toMatchObject({ count: 40, status: 'ok' })
+  expect(result.results.map((r) => r.title)).toEqual(Array.from({ length: 40 }, (_, i) => '剑来 test ' + (i + 1)))
+})
+
+it('Bitsearch 第二页出错仍保留第一页成功结果', async () => {
+  const { base, calls } = await mock(({ url }, res) => {
+    if (!url.searchParams.has('page')) return bitsearchCards(1, 15)
+    res.statusCode = 503
+    return 'busy'
+  })
+  const result = await new Aggregator().search('test', config([source('bit', base, 'bitsearch')]))
+  expect(calls).toHaveLength(2)
+  expect(result.sources[0]).toMatchObject({ count: 15, status: 'ok' })
+  expect(result.results).toHaveLength(15)
 })
 
 it('Bitsearch 仅接受已知站点同路径跳转，跨站不转发请求头', async () => {
   const fetch = vi.fn().mockResolvedValueOnce(new Response(null, {
     status: 301, headers: { location: 'https://bitsearch.eu/search?q=test' },
-  })).mockResolvedValueOnce(new Response('<html></html>')).mockResolvedValueOnce(new Response(null, {
+  })).mockResolvedValueOnce(new Response(bitsearchCards(1))).mockResolvedValueOnce(new Response(null, {
+    status: 301, headers: { location: 'https://bitsearch.eu/search?q=test&page=2' },
+  })).mockResolvedValueOnce(new Response(bitsearchCards(21))).mockResolvedValueOnce(new Response(null, {
     status: 301, headers: { location: 'https://example.org/search?q=other' },
   }))
   vi.stubGlobal('fetch', fetch)
   try {
     const cfg = config([{ ...source('bitsearch', '', 'bitsearch'), headers: { Authorization: 'secret' } }])
     const agg = new Aggregator()
-    expect((await agg.search('test', cfg)).sources[0].status).toBe('ok')
+    expect((await agg.search('test', cfg)).sources[0]).toMatchObject({ status: 'ok', count: 40 })
     expect(String(fetch.mock.calls[0][0])).toBe('https://bitsearch.to/search?q=test')
     expect(fetch.mock.calls[0][1].redirect).toBe('manual')
     expect(String(fetch.mock.calls[1][0])).toBe('https://bitsearch.eu/search?q=test')
     expect(fetch.mock.calls[1][1].headers.has('authorization')).toBe(false)
+    expect(String(fetch.mock.calls[3][0])).toBe('https://bitsearch.eu/search?q=test&page=2')
+    expect(fetch.mock.calls[3][1].headers.has('authorization')).toBe(false)
     expect((await agg.search('other', cfg)).sources[0].status).toBe('error')
-    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(fetch).toHaveBeenCalledTimes(5)
   } finally {
     vi.unstubAllGlobals()
   }
@@ -139,6 +191,68 @@ it('Knaben POST 中文查询，优先使用磁力链接并支持哈希和实时�
   expect(result.results).toMatchObject([
     { title: '剑来 4K', url: magnet, infoHash: hash, size: 4096, seeders: 0, time: Date.parse('2026-01-01') },
     { title: '剑来 1080p', infoHash: 'b'.repeat(40), seeders: 8 },
+  ])
+})
+
+it('Yuneu 通过 data.items 解析分享链接、提取码和 times', async () => {
+  const { base, calls } = await mock(() => ({
+    data: { items: [{ title: '剑来', url: quark, times: '2026-12-21', code: 'q123' }] },
+  }))
+  const yuneu = defaults().search.sources.find((s) => s.id === 'yuneu')!
+  const result = await new Aggregator().search('剑来', config([{
+    ...yuneu, url: yuneu.url.replace('https://so.yuneu.com', base),
+  }]))
+  expect(Object.fromEntries(calls[0].url.searchParams)).toEqual({ title: '剑来', page_size: '50', limit: '50' })
+  expect(result.results).toMatchObject([
+    { title: '剑来', url: quark, code: 'q123', time: Date.parse('2026-12-21') },
+  ])
+})
+
+it('AnimeGarden POST 查询，归一化 Base32 和 hex 磁力并保留精确字节数和发布时间', async () => {
+  const createdAt = '2026-05-09T14:19:00.000Z'
+  const publishDate = '2026-05-08T00:00:00Z'
+  const base32 = 'magnet:?xt=urn:btih:AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH'
+  const hex = 'magnet:?xt=urn:btih:' + 'B'.repeat(40)
+  const { base, calls } = await mock(() => ({
+    resources: [
+      { title: '剑来 4K', magnet: base32, size: 14817636352, createdAt, publishDate },
+      { title: '剑来 1080P', magnet: hex, size: '4294967297', publishDate },
+      { title: '无效磁力', magnet: 'magnet:?xt=urn:btih:bad' },
+    ],
+  }))
+  const result = await new Aggregator().search('剑来', config([source('garden', base, 'animegarden')]))
+  expect(calls[0]).toMatchObject({
+    method: 'POST', body: { include: ['剑来'], page: 1, pageSize: 50 },
+  })
+  expect(calls[0].headers['user-agent']).toContain('Mozilla')
+  expect(result.results).toMatchObject([
+    { title: '剑来 4K', url: base32, infoHash: hash, size: 14817636352, time: Date.parse(createdAt) },
+    { title: '剑来 1080P', url: hex, infoHash: 'b'.repeat(40), size: 4294967297, time: Date.parse(publishDate) },
+  ])
+})
+
+it('Mikan 从详情或种子附件生成磁力，优先使用精确字节数，忽略占位长度并读取 torrent.pubDate', async () => {
+  const published = '2026-05-09T22:18:33.438'
+  const { base, calls } = await mock(() => rss(
+    '<title>剑来 4K</title><link>https://mikanani.me/Home/Episode/' + hash + '</link>' +
+    '<description>25.07 GB</description><torrent xmlns="https://mikanani.me/0.1/">' +
+    '<contentLength>26918707200</contentLength><pubDate>' + published + '</pubDate></torrent>' +
+    '<enclosure length="1" url="https://mikanani.me/Download/file.torrent"/>' +
+    '</item><item><title>剑来 1080P</title><description>4 GB</description>' +
+    '<enclosure length="4294967297" url="https://mikanani.me/Download/20260509/' +
+    'B'.repeat(40) + '.torrent?download=1"/>' +
+    '</item><item><title>剑来 720P</title><description>2 GB</description>' +
+    '<enclosure length="1" url="https://mikanani.me/Download/' + 'c'.repeat(40) + '.torrent"/>'
+  ))
+  const mikan = defaults().search.sources.find((s) => s.id === 'mikan')!
+  const result = await new Aggregator().search('剑来', config([{
+    ...mikan, url: mikan.url.replace('https://mikanani.me', base),
+  }]))
+  expect(calls[0].url.searchParams.get('searchstr')).toBe('剑来')
+  expect(result.results).toMatchObject([
+    { title: '剑来 4K', infoHash: hash, size: 26918707200, time: Date.parse(published) },
+    { title: '剑来 1080P', infoHash: 'b'.repeat(40), size: 4294967297 },
+    { title: '剑来 720P', infoHash: 'c'.repeat(40), size: 2 * 1024 ** 3 },
   ])
 })
 

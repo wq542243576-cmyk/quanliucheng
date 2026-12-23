@@ -51,7 +51,7 @@ export interface SearchResponse {
   sources: SourceTelemetry[]
   cached: boolean
 }
-export const providers = ['pansou', 'bitsearch', 'knaben', 'torznab', 'apibay', 'nyaa', 'yts', 'custom'] as const
+export const providers = ['pansou', 'bitsearch', 'knaben', 'animegarden', 'torznab', 'apibay', 'nyaa', 'yts', 'custom'] as const
 export interface SearchSourceConfig {
   id: string
   name: string
@@ -65,8 +65,10 @@ export interface SearchSourceConfig {
   pattern?: string
 }
 export const defaultSearchTimeoutMs = 15000
+export const maxSearchSources = 48
 export const bitsearchUrl = 'https://bitsearch.to'
 export const knabenUrl = 'https://api.knaben.org/v1'
+export const animegardenUrl = 'https://api.animes.garden/resources'
 export function recommendedSources(): SearchSourceConfig[] {
   return [
     { id: 'bitsearch', name: 'Bitsearch', provider: 'bitsearch', enabled: true, url: bitsearchUrl },
@@ -95,6 +97,48 @@ export function recommendedSources(): SearchSourceConfig[] {
       enabled: true,
       url: 'https://www.kisssub.org/rss-{{query}}.xml',
     },
+    {
+      id: 'yuneu',
+      name: 'Yuneu 云盘搜',
+      provider: 'custom',
+      mode: 'json',
+      path: 'data.items',
+      enabled: true,
+      url: 'https://so.yuneu.com/api/search?title={{query}}&page_size=50&limit=50',
+    },
+    { id: 'animegarden', name: 'AnimeGarden', provider: 'animegarden', enabled: true, url: animegardenUrl },
+    {
+      id: 'mikan',
+      name: 'Mikan 蜜柑',
+      provider: 'custom',
+      mode: 'rss',
+      enabled: true,
+      url: 'https://mikanani.me/RSS/Search?searchstr={{query}}',
+    },
+    {
+      id: 'acgnx-global',
+      name: 'ACGNX 全球',
+      provider: 'custom',
+      mode: 'rss',
+      enabled: true,
+      url: 'https://www.acgnx.se/rss.xml?keyword={{query}}',
+    },
+    {
+      id: 'comicat',
+      name: 'Comicat 漫猫',
+      provider: 'custom',
+      mode: 'rss',
+      enabled: true,
+      url: 'https://www.comicat.org/rss-{{query}}.xml',
+    },
+    {
+      id: 'miobt',
+      name: 'MioBT',
+      provider: 'custom',
+      mode: 'rss',
+      enabled: true,
+      url: 'http://www.miobt.com/rss-{{query}}.xml',
+    },
   ]
 }
 export function recommendedSearchUpdate(search: { sources: SearchSourceConfig[]; timeoutMs: number | string }) {
@@ -105,7 +149,7 @@ export function recommendedSearchUpdate(search: { sources: SearchSourceConfig[];
   )
   const sources = [...search.sources, ...missing]
   const timeoutMs = Math.max(Number(search.timeoutMs), defaultSearchTimeoutMs)
-  const error = sources.length > 24 ? '补充后将超过 24 个搜索源上限' : ''
+  const error = sources.length > maxSearchSources ? `补充后将超过 ${maxSearchSources} 个搜索源上限` : ''
   return { missing, patch: { sources, timeoutMs }, error }
 }
 interface Account {

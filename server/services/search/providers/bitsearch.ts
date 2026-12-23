@@ -1,10 +1,10 @@
 import { bitsearchUrl } from '../../../../shared/types.js'
 import { endpoint, Problem, request } from '../../../utils/http.js'
 import { parseLinks, sizeBytes } from '../../../utils/parser.js'
-import { browserHeaders, date, decodeHtml, type Provider } from './common.js'
+import { browserHeaders, date, decodeHtml, type Context, type Provider } from './common.js'
 
-export const bitsearch: Provider = async ({ source, query, options }) => {
-  const path = '/search?q=' + encodeURIComponent(query)
+async function searchPage({ source, query, options }: Context, page: 1 | 2) {
+  const path = '/search?q=' + encodeURIComponent(query) + (page === 2 ? '&page=2' : '')
   const url = endpoint(source.url || bitsearchUrl, path)
   let response = await request(url, {
     ...options,
@@ -22,7 +22,7 @@ export const bitsearch: Provider = async ({ source, query, options }) => {
 
   const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []
   const cards = response.text.split(/<div\b[^>]*\btorrent-result-card\b[^>]*>/i, 101).slice(1)
-  return cards.flatMap((card) => {
+  const results = cards.flatMap((card) => {
     // Desktop and mobile actions repeat the same magnet inside each card.
     const href = card.match(/\bhref\s*=\s*["'](magnet:\?[^"']+)["']/i)?.[1]
     if (!href) return []
@@ -43,4 +43,20 @@ export const bitsearch: Provider = async ({ source, query, options }) => {
     result.title = result.title.replace(/^\[bitsearch\.(?:to|eu)\]\s*/i, '')
     return words.some((word) => result.title.toLowerCase().includes(word)) ? [result] : []
   })
+  return { results, cardCount: cards.length }
+}
+
+export const bitsearch: Provider = async (ctx) => {
+  const { results, cardCount } = await searchPage(ctx, 1)
+  if (cardCount >= 15 && !ctx.options.signal.aborted) {
+    // Page two shares the source deadline. Keep page one if it fails or times out.
+    const second = await searchPage(ctx, 2).catch(() => null)
+    if (second) results.push(...second.results)
+  }
+  const seen = new Set<string>()
+  return results.filter((row) => {
+    if (seen.has(row.key)) return false
+    seen.add(row.key)
+    return true
+  }).slice(0, 40)
 }

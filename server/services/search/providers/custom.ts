@@ -27,15 +27,22 @@ export const custom: Provider = async ({ source, query, options }) => {
       const links = [
         item.link, item.guid, description, rssText(item['content:encoded']), rssText(item.content),
       ]
-      for (const enclosure of rows(item.enclosure)) {
+      const enclosures = rows(item.enclosure)
+      const size = [...enclosures.map((entry) => entry?.['@_length']), item.torrent?.contentLength]
+        .map(Number)
+        .find((n) => Number.isSafeInteger(n) && n > 1024)
+      for (const enclosure of enclosures) {
         const url = enclosure?.['@_url']
         if (url && !links.some((text) => text.includes(url))) links.push(url)
       }
       if (!links.some((text) => /magnet:\?/i.test(text))) {
-        const hash = (item.link + ' ' + item.guid).match(/(?:^|\/)show-([a-f0-9]{40})\.html(?=[?#\s]|$)/i)?.[1]
+        const urls = [item.link, item.guid, ...enclosures.map((entry) => entry?.['@_url'])].join(' ')
+        const hash = urls.match(/(?:^|\/)show-([a-f0-9]{40})\.html(?=[?#\s]|$)/i)?.[1]
+          ?? urls.match(/\/Home\/Episode\/([a-f0-9]{40})(?=[?#\s]|$)/i)?.[1]
+          ?? urls.match(/(?:^|\/)([a-f0-9]{40})\.torrent(?=[?#\s]|$)/i)?.[1]
         if (hash) links.push(magnet(hash, item.title))
       }
-      return { ...item, url: links.join(' '), size: item.size || sizeBytes(description) }
+      return { ...item, url: links.join(' '), size: size || item.size || sizeBytes(description) }
     })
   } else {
     let data = response.json()

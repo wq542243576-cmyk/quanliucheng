@@ -25,12 +25,13 @@ services:
     profiles: ["pansou"]
     image: ${PANSOU_IMAGE:-ghcr.nju.edu.cn/fish2018/pansou:latest}
     restart: unless-stopped
-    mem_limit: 128m
+    mem_limit: 192m
     expose:
       - "8888"
     environment:
       PORT: "8888"
-      ENABLED_PLUGINS: "labi,zhizhen,shandian,duoduo,muou"
+      # 合并常用插件和镜像默认列表，兼容不同版本的 PanSou。
+      ENABLED_PLUGINS: "hunhepan,jikepan,panwiki,pansearch,panta,qupansou,wanou,panyq,zhizhen,labi,muou,ouge,shandian,duoduo,huban,erxiao,miaoso,fox4k,libvio,leijing,xb6v,ddys,hdmoli,clmao,wuji,cldi,clxiong,jutoushe,sdso,xiaoji,haisou,bixin,dyyjpro,feikuai,gaoqing888,gying,haitunsou,kkv,miosou,nyaa,panlian,quark4k,quarksoo,quarktv,qupanshe,sousou,thepiratebay,xiaokupan,xiaozhang,xiaoyu,yunso,yunsou,zxzj,djgou,ikantv,dy4k,lingjisp,lou1,melost,meitizy,qqpd,ting77,weibo,yingso,yulinshufa,zlxapp,rrbt,quarkres,diduan,cyg,jsnoteclub,duanjuw,dyyj,nsgame,susu,u3c3,5266ys,dygang,leso,btbtlb,aipan,sopanya,hjzhencai,pan365,buerchen,erxiaopan,488run,woniu"
 # networks:
 #   media:
 #     external: true

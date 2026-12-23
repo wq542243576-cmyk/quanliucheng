@@ -13,6 +13,7 @@ import {
   Star,
 } from 'lucide-react'
 import {
+  animegardenUrl,
   bitsearchUrl,
   knabenUrl,
   providers,
@@ -88,6 +89,7 @@ const hints = {
   pansou: 'https://example.com/api/search',
   bitsearch: bitsearchUrl,
   knaben: knabenUrl,
+  animegarden: animegardenUrl,
   torznab: 'http://prowlarr:9696/1/api',
   apibay: 'https://apibay.org',
   nyaa: 'https://nyaa.si',

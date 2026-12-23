@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import * as v from 'valibot'
-import { providers, type AppSettings } from '../../shared/types.js'
+import { maxSearchSources, providers, type AppSettings } from '../../shared/types.js'
 import { httpUrl, Problem } from './http.js'
 
 export const MASK = '••••••••'
@@ -58,7 +58,7 @@ const schema = v.object({
     proxy: str,
     cacheSeconds: range(0, 86400),
     timeoutMs: range(500, 60000),
-    sources: v.pipe(v.array(source), v.maxLength(24)),
+    sources: v.pipe(v.array(source), v.maxLength(maxSearchSources)),
   }),
 })
 

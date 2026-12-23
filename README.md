@@ -38,7 +38,7 @@ Compose 为 PanFlow 设置 256 MB 内存上限、异常自动重启和 35 秒停
 
 ### 可选的私有 PanSou
 
-在项目目录执行以下命令即可同时启动 PanFlow 和 [PanSou 后端](https://github.com/fish2018/pansou)。PanSou 的内存上限为 128 MB，仅在 Compose 内网使用 8888 端口。
+在项目目录执行以下命令即可同时启动 PanFlow 和 [PanSou 后端](https://github.com/fish2018/pansou)。PanSou 的内存上限为 192 MB，仅在 Compose 内网使用 8888 端口。`ENABLED_PLUGINS` 合并了常用网盘、磁力插件和镜像默认插件，共 88 个名称。不同镜像支持的插件有所不同，实际启用列表以 `/api/health` 返回值为准。
 
 ```sh
 docker compose --profile pansou up -d --build
@@ -93,17 +93,26 @@ docker compose --profile pansou up -d --build
 
 ## 搜索来源
 
-新部署默认启用 PanSou、Bitsearch、Knaben、ACGNX、ACG.RIP、Kisssub 和 APIBay。已有配置可在 **资源搜索** 的搜索源栏下方点击 **一键添加并保存**，补齐缺少的 Bitsearch、Knaben、ACGNX、ACG.RIP 和 Kisssub，并将低于 15 秒的单源超时调至 15 秒。已有来源、启用状态和账号凭据保持不变。保存后可立即重新搜索。
+新部署默认启用 13 个来源，另有 Nyaa、YTS、Torznab 3 个来源可按需开启。最多可配置 48 个来源，包含已停用的来源。
+
+- 网盘和综合搜索用 PanSou、Yuneu 云盘搜。
+- 通用磁力搜索用 Bitsearch、Knaben、APIBay。
+- 动漫磁力和网盘分享来自 AnimeGarden、Mikan 蜜柑、ACGNX、ACGNX 全球、ACG.RIP、Kisssub、Comicat 漫猫、MioBT。
+
+已有配置可在 **资源搜索** 的搜索源栏下方点击 **一键添加并保存**，补齐缺少的推荐来源，并将低于 15 秒的单源超时调至 15 秒。已有来源、启用状态和账号凭据保持不变。保存后可立即重新搜索。
 
 也可在 **系统设置 → 搜索源** 点击 **补充推荐搜索源**。若有未保存的编辑，补充内容会合并到草稿，点击 **保存设置** 后生效。应用内 **使用说明** 提供凭据获取、转存下载、搜索源配置和自动入库排障步骤。
 
 编辑来源后先保存再测试连接。测试会向相应来源发送关键词 `test`，成功表示协议交互正常，结果允许为空。来源地址使用最终 HTTP/HTTPS 地址，默认不跟随重定向。每个来源最多保留 100 条，合并后最多 500 条，单次响应限制 4 MiB。默认单源超时 15 秒。至少有一个启用的来源且全部请求成功时才缓存，默认保留 300 秒，LRU 上限 100 个查询及约 8 MiB 序列化结果。命中缓存或有来源失败时，可点击 **强制刷新** 重新请求。缓存时间设为 0 可关闭。保存设置会清空缓存。
 
 - **PanSou** 支持公共或自建服务，填写根地址或完整 `/api/search`。使用 `kw`、`res=merge`，从 `merged_by_type` 的磁力分类开始，轮流取各分类的结果，也兼容常见 `data.list`、`results` 数组。可在 API Key 填写 Bearer 令牌。收到 HTTP 400、403 或 5xx 时，在单源超时内等待约 300 毫秒重试一次。
-- **Bitsearch** 使用 `https://bitsearch.to`，从搜索结果卡片提取磁力、体积、做种数和日期。仅允许默认站点跳转至 `https://bitsearch.eu` 的相同搜索路径和参数，跨站时不转发自定义请求头。
+- **Yuneu 云盘搜** 使用 JSON 路径 `data.items`，每次请求最多 50 条网盘分享，读取提取码和发布日期。
+- **Bitsearch** 使用 `https://bitsearch.to`，从搜索结果卡片提取磁力、体积、做种数和日期。首页有至少 15 张卡片时继续请求第二页，按 infoHash 去重后最多返回 40 条。两页共用单源超时，第二页失败时保留首页结果。仅允许默认站点跳转至 `https://bitsearch.eu` 的相同搜索路径和参数，跨站时不转发自定义请求头。
 - **Knaben** 使用 `https://api.knaben.org/v1` 搜索磁力链接，支持中文关键词。镜像地址需包含完整接口路径。
-- **ACGNX** 使用 RSS 模板 `https://share.acgnx.se/rss.xml?keyword={{query}}`，从附件和描述中提取磁力。
-- **Kisssub** 使用 RSS 模板 `https://www.kisssub.org/rss-{{query}}.xml`，提取网盘分享，缺少磁力时用种子详情页中的 40 位 infoHash 生成磁力。
+- **AnimeGarden** 通过 `https://api.animes.garden/resources` 聚合动漫花园、蜜柑、Bangumi.moe 和 ANi 等来源，支持 Base32 和十六进制 infoHash。
+- **Mikan 蜜柑** 从 RSS 的剧集详情或种子附件地址生成磁力，优先读取精确字节数和发布时间。
+- **ACGNX** 和 **ACGNX 全球** 分别使用 `share.acgnx.se` 和 `www.acgnx.se` 的 RSS，从附件和描述中提取磁力。
+- **Kisssub、Comicat 漫猫、MioBT** 从 RSS 提取网盘分享，缺少磁力时用种子详情页中的 40 位 infoHash 生成磁力。MioBT 使用 HTTP 明文传输搜索词和结果。
 - **ACG.RIP** 使用自定义 RSS 模板 `https://acg.rip/.xml?term={{query}}`，从动漫条目的描述中提取网盘链接和提取码。
 - **Prowlarr / Jackett** 在索引器界面复制 Torznab Feed 地址，如 `http://prowlarr:9696/1/api` 或 `http://jackett:9117/api/v2.0/indexers/all/results/torznab/api`，将 API Key 填在独立字段并启用来源。仅有种子下载地址且缺少磁力链接和 infohash 的条目会被跳过。
 - **APIBay、Nyaa、YTS** 填站点根地址，可使用自己信任的镜像。APIBay 跳过不含 ASCII 字母或数字的查询，避免返回无关热门榜单。Nyaa 和 YTS 默认停用，可在网络可达或配置代理后开启。搜索代理仅用于搜索，可填写 `http://proxy:7890` 或 HTTPS 代理。连接 NAS 和网盘的客户端不走搜索代理。
